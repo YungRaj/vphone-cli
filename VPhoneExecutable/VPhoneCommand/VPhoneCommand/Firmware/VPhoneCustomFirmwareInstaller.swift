@@ -1927,6 +1927,9 @@ struct VPhoneCustomFirmwareInstaller {
                 live.insert("system-vphoned-boot-install")
             }
         }
+        if guestDevice.family == .iPhone || guestDevice.family == .iPad {
+            installDarwinKitUserToolIfPresent(system: system, work: work)
+        }
         isolate(["system-launchdaemons-boot-environment"]) {
             if on("system-launchdaemons-boot-environment") {
                 try installEnvironment(system: system, work: work, guestDevice: guestDevice,
@@ -4388,6 +4391,122 @@ struct VPhoneCustomFirmwareInstaller {
         try system.copyFile(from: backup, to: "launchd.plist", in: work.directory, mode: 0o600)
         try CustomFirmwareDaemons.injectDaemon(into: temp, name: "vphoned", from: daemon)
         try system.replaceFile(launchd, fromFileAt: temp, mode: 0o644, owner: Self.guestOwner)
+    }
+
+    private func findDarwinKitWorkspaceRoot() -> URL? {
+        let candidates = [
+            URL(fileURLWithPath: fm.currentDirectoryPath),
+            URL(fileURLWithPath: #filePath).deletingLastPathComponent(),
+        ]
+        for start in candidates {
+            var dir = start.standardizedFileURL
+            while true {
+                let manifest = dir.appendingPathComponent("ios/user/Cargo.toml").path
+                let moduleBazel = dir.appendingPathComponent("MODULE.bazel").path
+                if fm.fileExists(atPath: manifest), fm.fileExists(atPath: moduleBazel) {
+                    return dir
+                }
+                let parent = dir.deletingLastPathComponent()
+                if parent.path == dir.path { break }
+                dir = parent
+            }
+        }
+        return nil
+    }
+
+    /// Installs `darwinkit_user_tool` into `/usr/local/bin/darwinkit_user_tool`
+    /// when running inside a DarwinKit workspace (or when `DARWINKIT_USER_TOOL`
+    /// is set to a prebuilt arm64 iOS binary).
+    private func installDarwinKitUserToolIfPresent(
+        system: VPhoneConfinedDirectory,
+        work: WorkDirectory,
+    ) {
+        let env = ProcessInfo.processInfo.environment
+        if env["DARWINKIT_SKIP_USER_TOOL"] == "1" {
+            return
+        }
+
+        let sourceURL: URL
+        if let explicit = env["DARWINKIT_USER_TOOL"], !explicit.isEmpty, fm.isReadableFile(atPath: explicit) {
+            sourceURL = URL(fileURLWithPath: explicit)
+        } else if let root = findDarwinKitWorkspaceRoot() {
+            let built = root.appendingPathComponent("ios/user/target/aarch64-apple-ios/release/darwinkit_user_tool")
+            if !fm.isReadableFile(atPath: built.path) {
+                print("  [*] Building darwinkit_user_tool for aarch64-apple-ios...")
+                var buildEnv = env
+                let currentPath = buildEnv["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+                let callerHome: String = {
+                    if let sudoUser = env["SUDO_USER"], !sudoUser.isEmpty,
+                       let pw = getpwnam(sudoUser), let dir = pw.pointee.pw_dir
+                    {
+                        return String(cString: dir)
+                    }
+                    return NSHomeDirectory()
+                }()
+                buildEnv["PATH"] = "\(currentPath):\(callerHome)/.cargo/bin"
+                buildEnv["CARGO_HOME"] = buildEnv["CARGO_HOME"] ?? "\(callerHome)/.cargo"
+                buildEnv["RUSTUP_HOME"] = buildEnv["RUSTUP_HOME"] ?? "\(callerHome)/.rustup"
+                if let sdk = try? VPhoneProcessRunner.runCapturing(
+                    URL(fileURLWithPath: "/usr/bin/xcrun"), ["--sdk", "iphoneos", "--show-sdk-path"],
+                ), sdk.exitCode == 0 {
+                    let sdkPath = sdk.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !sdkPath.isEmpty { buildEnv["SDKROOT"] = sdkPath }
+                }
+
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+                process.arguments = [
+                    "cargo", "build", "--locked",
+                    "--manifest-path", root.appendingPathComponent("ios/user/Cargo.toml").path,
+                    "--target", "aarch64-apple-ios",
+                    "--release",
+                ]
+                process.currentDirectoryURL = root
+                process.environment = buildEnv
+                do {
+                    try process.run()
+                    process.waitUntilExit()
+                    if process.terminationStatus != 0 {
+                        print("  [!] Warning: cargo build for darwinkit_user_tool failed (exit \(process.terminationStatus)); skipping install")
+                        return
+                    }
+                } catch {
+                    print("  [!] Warning: could not run cargo for darwinkit_user_tool: \(error.localizedDescription); skipping install")
+                    return
+                }
+            }
+            guard fm.isReadableFile(atPath: built.path) else {
+                return
+            }
+            sourceURL = built
+        } else {
+            return
+        }
+
+        do {
+            let staged = work.file("darwinkit_user_tool")
+            try? fm.removeItem(at: staged)
+            try fm.copyItem(at: sourceURL, to: staged)
+            try VPhoneSigner.sign(
+                fileAt: staged,
+                options: .init(
+                    identifier: "com.YungRaj.darwinkit_user_tool",
+                    entitlements: nil,
+                    mergesExisting: false,
+                    style: .appleAdHoc,
+                ),
+            )
+            _ = try system.directory("usr/local/bin", create: true, mode: 0o755)
+            try system.replaceFile(
+                "usr/local/bin/darwinkit_user_tool",
+                fromFileAt: staged,
+                mode: 0o755,
+                owner: Self.guestOwner,
+            )
+            print("  [+] darwinkit_user_tool installed at /usr/local/bin/darwinkit_user_tool")
+        } catch {
+            print("  [!] Warning: failed to install darwinkit_user_tool: \(error.localizedDescription)")
+        }
     }
 
     /// No dependency on vphoned or the display adapter: this one-shot owns only
