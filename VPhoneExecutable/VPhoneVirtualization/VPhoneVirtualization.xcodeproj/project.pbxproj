@@ -1,0 +1,679 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 70;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		DD0000000000000000000102 /* Dynamic in Frameworks */ = {isa = PBXBuildFile; productRef = DD0000000000000000000202 /* Dynamic */; };
+		DD0000000000000000000103 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = DD0000000000000000000203 /* NIOCore */; };
+		DD0000000000000000000104 /* NIOPosix in Frameworks */ = {isa = PBXBuildFile; productRef = DD0000000000000000000204 /* NIOPosix */; };
+		DD0000000000000000000106 /* ArgumentParser in Frameworks */ = {isa = PBXBuildFile; productRef = DD0000000000000000000201 /* ArgumentParser */; };
+		DD0000000000000000000107 /* NIOHTTP1 in Frameworks */ = {isa = PBXBuildFile; productRef = DD0000000000000000000205 /* NIOHTTP1 */; };
+		DD0000000000000000000108 /* NIOWebSocket in Frameworks */ = {isa = PBXBuildFile; productRef = DD0000000000000000000206 /* NIOWebSocket */; };
+		DD0000000000000000000109 /* ArgumentParser in Frameworks */ = {isa = PBXBuildFile; productRef = DD0000000000000000000201 /* ArgumentParser */; };
+		DD000000000000000000010A /* libVPhoneVirtualMachineKit.a in Frameworks */ = {isa = PBXBuildFile; fileRef = DD0000000000000000000032 /* libVPhoneVirtualMachineKit.a */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		DD0000000000000000000122 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = DD0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DD0000000000000000000012;
+			remoteInfo = VPhoneVirtualMachineKit;
+		};
+		DD0000000000000000000126 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = DD0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DD0000000000000000000014;
+			remoteInfo = "vphone-location";
+		};
+		DD0000000000000000000128 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = DD0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DD0000000000000000000015;
+			remoteInfo = "vphone-hv";
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		DD0000000000000000000031 /* VPhone.bundle */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = VPhone.bundle; sourceTree = BUILT_PRODUCTS_DIR; };
+		DD0000000000000000000032 /* libVPhoneVirtualMachineKit.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libVPhoneVirtualMachineKit.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		DD0000000000000000000034 /* vphone-location */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "vphone-location"; sourceTree = BUILT_PRODUCTS_DIR; };
+		DD0000000000000000000035 /* vphone-hv */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "vphone-hv"; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		DD0000000000000000000022 /* UI */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = UI; sourceTree = "<group>"; };
+		DD0000000000000000000023 /* Resources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Resources; sourceTree = "<group>"; };
+		DD0000000000000000000024 /* Build */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Build; sourceTree = "<group>"; };
+		DD0000000000000000000026 /* LocationHelperProcess */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = LocationHelperProcess; sourceTree = "<group>"; };
+		DD0000000000000000000027 /* HypervisorProcess */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = HypervisorProcess; sourceTree = "<group>"; };
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		DD0000000000000000000042 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DD0000000000000000000106 /* ArgumentParser in Frameworks */,
+				DD0000000000000000000102 /* Dynamic in Frameworks */,
+				DD0000000000000000000103 /* NIOCore in Frameworks */,
+				DD0000000000000000000104 /* NIOPosix in Frameworks */,
+				DD0000000000000000000107 /* NIOHTTP1 in Frameworks */,
+				DD0000000000000000000108 /* NIOWebSocket in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DD0000000000000000000043 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DD0000000000000000000109 /* ArgumentParser in Frameworks */,
+				DD000000000000000000010A /* libVPhoneVirtualMachineKit.a in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		DD0000000000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				DD0000000000000000000022 /* UI */,
+				DD0000000000000000000023 /* Resources */,
+				DD0000000000000000000024 /* Build */,
+				DD0000000000000000000026 /* LocationHelperProcess */,
+				DD0000000000000000000027 /* HypervisorProcess */,
+				DD0000000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		DD0000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				DD0000000000000000000031 /* VPhone.bundle */,
+				DD0000000000000000000032 /* libVPhoneVirtualMachineKit.a */,
+				DD0000000000000000000034 /* vphone-location */,
+				DD0000000000000000000035 /* vphone-hv */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		DD0000000000000000000011 /* VPhone */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DD0000000000000000000081 /* Build configuration list for PBXNativeTarget "VPhone" */;
+			buildPhases = (
+				DD0000000000000000000061 /* Bundle Companion Binaries */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				DD0000000000000000000125 /* PBXTargetDependency */,
+				DD0000000000000000000129 /* PBXTargetDependency */,
+			);
+			name = VPhone;
+			packageProductDependencies = (
+			);
+			productName = VPhone;
+			productReference = DD0000000000000000000031 /* VPhone.bundle */;
+			productType = "com.apple.product-type.bundle";
+		};
+		DD0000000000000000000012 /* VPhoneVirtualMachineKit */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DD0000000000000000000082 /* Build configuration list for PBXNativeTarget "VPhoneVirtualMachineKit" */;
+			buildPhases = (
+				DD0000000000000000000062 /* Build VPhoneKit */,
+				DD0000000000000000000052 /* Sources */,
+				DD0000000000000000000042 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				DD0000000000000000000022 /* UI */,
+			);
+			name = VPhoneVirtualMachineKit;
+			packageProductDependencies = (
+				DD0000000000000000000201 /* ArgumentParser */,
+				DD0000000000000000000202 /* Dynamic */,
+				DD0000000000000000000203 /* NIOCore */,
+				DD0000000000000000000204 /* NIOPosix */,
+				DD0000000000000000000205 /* NIOHTTP1 */,
+				DD0000000000000000000206 /* NIOWebSocket */,
+				DD0000000000000000000207 /* GhosttyTerminal */,
+			);
+			productName = VPhoneVirtualMachineKit;
+			productReference = DD0000000000000000000032 /* libVPhoneVirtualMachineKit.a */;
+			productType = "com.apple.product-type.library.static";
+		};
+		DD0000000000000000000014 /* vphone-location */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DD0000000000000000000084 /* Build configuration list for PBXNativeTarget "vphone-location" */;
+			buildPhases = (
+				DD0000000000000000000054 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				DD0000000000000000000026 /* LocationHelperProcess */,
+			);
+			name = "vphone-location";
+			packageProductDependencies = (
+			);
+			productName = "vphone-location";
+			productReference = DD0000000000000000000034 /* vphone-location */;
+			productType = "com.apple.product-type.tool";
+		};
+		DD0000000000000000000015 /* vphone-hv */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DD0000000000000000000085 /* Build configuration list for PBXNativeTarget "vphone-hv" */;
+			buildPhases = (
+				DD0000000000000000000063 /* Build VPhoneHypervisor */,
+				DD0000000000000000000055 /* Sources */,
+				DD0000000000000000000043 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				DD0000000000000000000127 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				DD0000000000000000000027 /* HypervisorProcess */,
+			);
+			name = "vphone-hv";
+			packageProductDependencies = (
+				DD0000000000000000000201 /* ArgumentParser */,
+			);
+			productName = "vphone-hv";
+			productReference = DD0000000000000000000035 /* vphone-hv */;
+			productType = "com.apple.product-type.tool";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		DD0000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				LastUpgradeCheck = 2700;
+			};
+			buildConfigurationList = DD0000000000000000000080 /* Build configuration list for PBXProject "VPhoneVirtualization" */;
+			compatibilityVersion = "Xcode 16.0.Superseded.1";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = DD0000000000000000000002;
+			packageReferences = (
+				DD0000000000000000000171 /* XCRemoteSwiftPackageReference "swift-argument-parser" */,
+				DD0000000000000000000172 /* XCRemoteSwiftPackageReference "Dynamic" */,
+				DD0000000000000000000173 /* XCRemoteSwiftPackageReference "swift-nio" */,
+				DD0000000000000000000174 /* XCRemoteSwiftPackageReference "libghostty-spm" */,
+			);
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				DD0000000000000000000011 /* VPhone */,
+				DD0000000000000000000012 /* VPhoneVirtualMachineKit */,
+				DD0000000000000000000014 /* vphone-location */,
+				DD0000000000000000000015 /* vphone-hv */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		DD0000000000000000000061 /* Bundle Companion Binaries */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Bundle Companion Binaries";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/zsh;
+			showEnvVarsInLog = 0;
+			shellScript = "\"$SRCROOT/Build/StageBundle.sh\"\n";
+		};
+		DD0000000000000000000062 /* Build VPhoneKit */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Build VPhoneKit";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/zsh;
+			showEnvVarsInLog = 0;
+			shellScript = "set -euo pipefail\nroot=\"$(cd \"$SRCROOT/../..\" && pwd)\"\n/usr/bin/xcodebuild -hideShellScriptEnvironment -project \"$root/VPhoneKit/VPhoneKit.xcodeproj\" -scheme VPhoneArchiveKit -configuration \"$CONFIGURATION\" -destination 'platform=macOS,arch=arm64' -derivedDataPath \"$root/.build/XcodeKit\" CODE_SIGNING_ALLOWED=NO build\n";
+		};
+		DD0000000000000000000063 /* Build VPhoneHypervisor */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Build VPhoneHypervisor";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/zsh;
+			showEnvVarsInLog = 0;
+			shellScript = "set -euo pipefail\nroot=\"$(cd \"$SRCROOT/../..\" && pwd)\"\njobs=\"${VPHONE_XCODE_JOBS:-$(/usr/sbin/sysctl -n hw.ncpu)}\"\n/usr/bin/make -j\"$jobs\" -C \"$root/VPhoneHypervisor\" CC=\"/usr/bin/xcrun clang\" OUT=\"$root/.build/hypervisor\" CODESIGN=0 \"$root/.build/hypervisor/libvphone_hv.a\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		DD0000000000000000000052 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DD0000000000000000000054 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DD0000000000000000000055 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		DD0000000000000000000125 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DD0000000000000000000014 /* vphone-location */;
+			targetProxy = DD0000000000000000000126 /* PBXContainerItemProxy */;
+		};
+		DD0000000000000000000127 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DD0000000000000000000012 /* VPhoneVirtualMachineKit */;
+			targetProxy = DD0000000000000000000122 /* PBXContainerItemProxy */;
+		};
+		DD0000000000000000000129 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DD0000000000000000000015 /* vphone-hv */;
+			targetProxy = DD0000000000000000000128 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		DD0000000000000000000071 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CODE_SIGNING_ALLOWED = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Resources/Info.plist;
+				MACOSX_DEPLOYMENT_TARGET = 15.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.vphone.bundle;
+				PRODUCT_MODULE_NAME = VPhoneVirtualization;
+				PRODUCT_NAME = VPhone;
+				SDKROOT = macosx;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		DD0000000000000000000072 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CODE_SIGNING_ALLOWED = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Resources/Info.plist;
+				MACOSX_DEPLOYMENT_TARGET = 15.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.vphone.bundle;
+				PRODUCT_MODULE_NAME = VPhoneVirtualization;
+				PRODUCT_NAME = VPhone;
+				SDKROOT = macosx;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		DD0000000000000000000073 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/../../.build/XcodeKit/Build/Products/$(CONFIGURATION)";
+				MACOSX_DEPLOYMENT_TARGET = 15.2;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lVPhoneCoreKit",
+				);
+				PRODUCT_NAME = VPhoneVirtualMachineKit;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SWIFT_INCLUDE_PATHS = (
+					"$(SRCROOT)/../../.build/XcodeKit/Build/Products/$(CONFIGURATION)",
+					"$(SRCROOT)/../../VPhoneHypervisor",
+				);
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		DD0000000000000000000074 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CODE_SIGNING_ALLOWED = NO;
+				DEFINES_MODULE = YES;
+				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/../../.build/XcodeKit/Build/Products/$(CONFIGURATION)";
+				MACOSX_DEPLOYMENT_TARGET = 15.2;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lVPhoneCoreKit",
+				);
+				PRODUCT_NAME = VPhoneVirtualMachineKit;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SWIFT_INCLUDE_PATHS = (
+					"$(SRCROOT)/../../.build/XcodeKit/Build/Products/$(CONFIGURATION)",
+					"$(SRCROOT)/../../VPhoneHypervisor",
+				);
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		DD0000000000000000000075 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CODE_SIGNING_ALLOWED = NO;
+				MACOSX_DEPLOYMENT_TARGET = 15.2;
+				SDKROOT = macosx;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		DD0000000000000000000076 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CODE_SIGNING_ALLOWED = NO;
+				MACOSX_DEPLOYMENT_TARGET = 15.2;
+				SDKROOT = macosx;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		DD0000000000000000000079 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CODE_SIGNING_ALLOWED = NO;
+				MACOSX_DEPLOYMENT_TARGET = 15.2;
+				PRODUCT_NAME = "vphone-location";
+				SDKROOT = macosx;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		DD000000000000000000007A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CODE_SIGNING_ALLOWED = NO;
+				MACOSX_DEPLOYMENT_TARGET = 15.2;
+				PRODUCT_NAME = "vphone-location";
+				SDKROOT = macosx;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		DD000000000000000000007B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CODE_SIGNING_ALLOWED = NO;
+				LIBRARY_SEARCH_PATHS = (
+					"$(SRCROOT)/../../.build/XcodeKit/Build/Products/$(CONFIGURATION)",
+					"$(SRCROOT)/../../.build/hypervisor",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 15.2;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lVPhoneVirtualMachineKit",
+					"-lVPhoneCoreKit",
+					"-lvphone_hv",
+					"-framework",
+					Hypervisor,
+					"-framework",
+					ParavirtualizedGraphics,
+					"-framework",
+					AudioToolbox,
+					"-framework",
+					Metal,
+					"-framework",
+					QuartzCore,
+					"-framework",
+					IOSurface,
+					"-lcompression",
+				);
+				PRODUCT_NAME = "vphone-hv";
+				SDKROOT = macosx;
+				SWIFT_INCLUDE_PATHS = (
+					"$(BUILT_PRODUCTS_DIR)",
+					"$(SRCROOT)/../../.build/XcodeKit/Build/Products/$(CONFIGURATION)",
+					"$(SRCROOT)/../../VPhoneHypervisor",
+				);
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		DD000000000000000000007C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CODE_SIGNING_ALLOWED = NO;
+				LIBRARY_SEARCH_PATHS = (
+					"$(SRCROOT)/../../.build/XcodeKit/Build/Products/$(CONFIGURATION)",
+					"$(SRCROOT)/../../.build/hypervisor",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 15.2;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lVPhoneVirtualMachineKit",
+					"-lVPhoneCoreKit",
+					"-lvphone_hv",
+					"-framework",
+					Hypervisor,
+					"-framework",
+					ParavirtualizedGraphics,
+					"-framework",
+					AudioToolbox,
+					"-framework",
+					Metal,
+					"-framework",
+					QuartzCore,
+					"-framework",
+					IOSurface,
+					"-lcompression",
+				);
+				PRODUCT_NAME = "vphone-hv";
+				SDKROOT = macosx;
+				SWIFT_INCLUDE_PATHS = (
+					"$(BUILT_PRODUCTS_DIR)",
+					"$(SRCROOT)/../../.build/XcodeKit/Build/Products/$(CONFIGURATION)",
+					"$(SRCROOT)/../../VPhoneHypervisor",
+				);
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		DD0000000000000000000080 /* Build configuration list for PBXProject "VPhoneVirtualization" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DD0000000000000000000075 /* Debug */,
+				DD0000000000000000000076 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		DD0000000000000000000081 /* Build configuration list for PBXNativeTarget "VPhone" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DD0000000000000000000071 /* Debug */,
+				DD0000000000000000000072 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		DD0000000000000000000082 /* Build configuration list for PBXNativeTarget "VPhoneVirtualMachineKit" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DD0000000000000000000073 /* Debug */,
+				DD0000000000000000000074 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		DD0000000000000000000084 /* Build configuration list for PBXNativeTarget "vphone-location" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DD0000000000000000000079 /* Debug */,
+				DD000000000000000000007A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		DD0000000000000000000085 /* Build configuration list for PBXNativeTarget "vphone-hv" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DD000000000000000000007B /* Debug */,
+				DD000000000000000000007C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		DD0000000000000000000171 /* XCRemoteSwiftPackageReference "swift-argument-parser" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-argument-parser.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.3.1;
+			};
+		};
+		DD0000000000000000000172 /* XCRemoteSwiftPackageReference "Dynamic" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/mhdhejazi/Dynamic.git";
+			requirement = {
+				kind = revision;
+				revision = 772883073d044bc754d401cabb6574624eb3778f;
+			};
+		};
+		DD0000000000000000000173 /* XCRemoteSwiftPackageReference "swift-nio" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-nio.git";
+			requirement = {
+				kind = exactVersion;
+				version = 2.83.0;
+			};
+		};
+		DD0000000000000000000174 /* XCRemoteSwiftPackageReference "libghostty-spm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/Lakr233/libghostty-spm.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.6.20260928;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		DD0000000000000000000201 /* ArgumentParser */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = DD0000000000000000000171 /* XCRemoteSwiftPackageReference "swift-argument-parser" */;
+			productName = ArgumentParser;
+		};
+		DD0000000000000000000202 /* Dynamic */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = DD0000000000000000000172 /* XCRemoteSwiftPackageReference "Dynamic" */;
+			productName = Dynamic;
+		};
+		DD0000000000000000000203 /* NIOCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = DD0000000000000000000173 /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIOCore;
+		};
+		DD0000000000000000000204 /* NIOPosix */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = DD0000000000000000000173 /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIOPosix;
+		};
+		DD0000000000000000000205 /* NIOHTTP1 */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = DD0000000000000000000173 /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIOHTTP1;
+		};
+		DD0000000000000000000206 /* NIOWebSocket */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = DD0000000000000000000173 /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIOWebSocket;
+		};
+		DD0000000000000000000207 /* GhosttyTerminal */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = DD0000000000000000000174 /* XCRemoteSwiftPackageReference "libghostty-spm" */;
+			productName = GhosttyTerminal;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = DD0000000000000000000001 /* Project object */;
+}

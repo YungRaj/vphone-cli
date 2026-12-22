@@ -1,0 +1,77 @@
+# 네트워크
+
+각 가상 머신에는 네트워크 모드가 하나 있습니다. 이 페이지에서는 모드를 고르는 방법과 실행 중인 가상 머신의 네트워크를 분리하는 방법을 설명합니다. 이 섹션의 다른 페이지에서는 터널 모드, 주소, 포트 포워딩, 이름을 다룹니다.
+
+## 네트워크 모드
+
+| 모드 | 게스트가 인터넷에 연결되는 방식 | 사용하는 경우 |
+| --- | --- | --- |
+| `nat` | `vphone-hv`가 Mac에서 여는 일반 연결을 통해 | 기본값입니다. |
+| [`tunnel`](tunnel.md) | 같은 방식이며, 게스트의 연결을 SOCKS5 프록시로 보낼 수도 있음 | Mac의 도구가 게스트의 연결을 관찰하거나 걸러 내야 할 때. |
+| `none` | 네트워크 장치 없음 | 게스트를 오프라인으로 유지해야 할 때. |
+
+`nat`와 `tunnel`에서는 게스트의 네트워크 카드가 `vphone-hv` 안에 구현되며, 게스트의 연결은 다른 앱과 마찬가지로 Mac의 라우팅 테이블을 따르므로 Mac의 VPN이나 프록시 앱이 이를 전달합니다. [동작 원리](tunnel.md#동작-원리)를 참고하세요.
+
+모드는 가상 머신의 `config.plist`에 저장되고 가상 머신이 시작될 때 읽히므로, 변경 사항은 다음 시작부터 적용됩니다. 2.x에서 `bridged`로 설정한 머신은 `nat`로 시작하며, 고정 주소는 LAN에 속한 주소였으므로 삭제됩니다. 필요하면 `vm config --ip`로 새 주소를 지정하세요.
+
+## 모드 선택하기
+
+Launchpad에서는 다음과 같이 합니다.
+
+1. 머신을 중지합니다.
+2. `⋯` 메뉴나 오른쪽 클릭 메뉴에서 Settings…를 선택합니다.
+3. Network 섹션에서 모드를 선택합니다.
+
+New Machine에서는 Advanced Options에서 모드를 설정합니다. 머신을 하나 선택하면 Settings…에 Address와 Port Forwarding 섹션도 있습니다.
+
+명령줄에서는 다음과 같습니다.
+
+```sh
+vphone-cli vm config <name> --network tunnel
+# or through Launchpad
+vphone-launchpad-cli exec vm config <name> --network tunnel
+```
+
+## 실행 중인 가상 머신의 네트워크 분리하기
+
+`vm network`는 실행 중인 가상 머신에 작용하며, 변경 내용은 저장되지 않습니다.
+
+```sh
+vphone-cli vm network <name>               # state of the NIC
+vphone-cli vm network <name> --link down   # unplug the cable
+vphone-cli vm network <name> --link up     # plug it back in
+```
+
+게스트에서는 링크가 끊겼다가 다시 연결되는 것으로 보입니다. 같은 요청을 `vphone.sock`에서 `{"t":"network"}`에 `"link":"down"` 또는 `"link":"up"`을 붙여 보낼 수도 있습니다.
+
+> [!NOTE]
+> 실행 중인 가상 머신은 다른 네트워크로 옮길 수 없습니다. `vm network`는 가상 머신이 시작할 때의 네트워크에 케이블을 다시 꽂을 뿐입니다. 모드를 바꾸려면 `vm config`를 사용하고 가상 머신을 다시 시작하세요.
+
+## 네트워크 조절기
+
+실행 중인 NAT 또는 터널 가상 머신에서 **기능 → 네트워크 조절기**를 엽니다. 설정은 DNS와 DHCP를 포함해 해당 가상 머신의 양방향 이더넷 트래픽에 적용됩니다. Mac, 다른 가상 머신, 게스트 제어 소켓은 계속 연결할 수 있습니다. 설정은 가상 머신이 중지될 때까지 유지됩니다.
+
+```sh
+vphone-cli vm network Clementine --profile poor-wifi
+vphone-cli vm network Clementine --download 5 --upload 1 --latency 100 --jitter 20
+vphone-cli vm network Clementine --inbound-loss 2 --outbound-loss 1
+vphone-cli vm network Clementine --json
+vphone-cli vm network Clementine --offline
+vphone-cli vm network Clementine --online
+vphone-cli vm network Clementine --disable-conditioner
+vphone-cli vm network Clementine --enable-conditioner
+vphone-cli vm network Clementine --reset-conditioner
+```
+
+프로필은 모든 제한 값을 대체하고 오프라인 모드를 해제합니다. 개별 옵션은 해당 프로필을 덮어쓰거나 현재 제한 값을 갱신합니다. 속도는 Mbps 단위(0은 무제한)이며, 지연 시간은 편도 밀리초 단위입니다. `--latency`를 방향별로 덮어쓰려면 `--inbound-latency` 또는 `--outbound-latency`를 사용하고, 양방향에 같은 패킷 손실률을 적용하려면 `--loss`를 사용하세요. 프로필 ID는 `vm network --help`에서 확인할 수 있습니다.
+
+`--offline`은 링크를 유지한 채 프레임을 버립니다. 어댑터를 분리하려면 `--link down`을 별도로 사용하세요. 조절을 비활성화해도 값은 유지되며, 재설정하면 초기화됩니다. 설정을 바꾸더라도 큐에 대기 중인 프레임의 전달 시각은 유지되지만, 연결을 끊거나 비활성화하면 큐가 비워집니다.
+
+Launchpad에서는 `vphone-launchpad-cli exec --bundle <version> vm network Clementine --profile edge`를 사용합니다. 자동화 클라이언트는 `vphone.sock`으로 `{"t":"network.conditioner","settings":{"profile":"edge","enabled":true,"offline":false}}`를 보낼 수 있으며, `settings`를 생략하면 현재 값을 읽어 옵니다.
+
+## 함께 보기
+
+- [터널 모드](tunnel.md): SOCKS5 프록시를 거치는 게스트 연결
+- [MAC 및 IP 주소](addresses.md): 저장된 MAC과 고정 주소
+- [포트 포워딩](port-forwarding.md): Mac의 포트를 게스트로 전달하기
+- [네트워크상의 이름](names.md): 게스트의 `.local` 이름과 게스트에서의 Mac 이름

@@ -1,0 +1,30 @@
+{
+  "id": "18.1_22B83",
+  "productVersion": "18.1",
+  "kernel": {
+    "file": "kernelcache.release.vresearch101",
+    "sha256": "71e32b2d2dbe89ce34d72160b6f5262ee81d5f9a0d48b06b2178526c7482f5d7",
+    "decompressedSHA256": "42fd339e701c2061957de74f0ac7c7dd2314b61f42c9b1f6a2f1297d640844e7",
+    "kdk": "KDK_18.1_22B71.kdk"
+  },
+  "symbols": "symbols.json.gz",
+  "kexts": "kexts.txt",
+  "donor": "vphone600_26.1_23B78",
+  "builderLayout": "kernel-first",
+  "kernelUUID": "EB0A4D6C-0534-303D-8D79-1AAA70440DE5",
+  "kernelSegments": {
+    "__TEXT": [18446741874803769344, 802816],
+    "__DATA_CONST": [18446741874809765888, 1228800],
+    "__LASTDATA_CONST": [18446741874810994688, 16384],
+    "__TEXT_EXEC": [18446741874813681664, 8060928],
+    "__KLD": [18446741874821742592, 16384],
+    "__LAST": [18446741874821758976, 16384],
+    "__TEXT_BOOT_EXEC": [18446741874837995520, 32768],
+    "__DATA_SPTM": [18446741874838814720, 245760],
+    "__KLDDATA": [18446741874839060480, 16384],
+    "__DATA": [18446741874839076864, 737280],
+    "__BOOTDATA": [18446741874839814144, 540672],
+    "__LINKINFO": [18446741874840928256, 286720],
+    "__LINKEDIT": [18446741874841223168, 223001]
+  }
+}

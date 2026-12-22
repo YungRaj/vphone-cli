@@ -1,0 +1,114 @@
+# 下载
+
+选择要下载的 Launchpad 版本以及与之配套的 `VPhone.bundle`。如果最新版本没有已公证的 Launchpad，或者需要手动匹配版本，请参阅本页。
+
+## 每个版本包含的文件
+
+每个[版本](https://github.com/Lakr233/vphone-cli/releases)最多包含四个文件：
+
+| 文件 | 内容 |
+| --- | --- |
+| `vphone-launchpad-<version>-notarized.zip` | Launchpad，已由 Apple 签名和公证。有这个文件时请下载它。 |
+| `vphone-launchpad-<version>.zip` | Launchpad，未经公证。首次打开时 macOS 会阻止它。 |
+| `VPhone-<version>.zip` | `VPhone.bundle`（ad hoc 签名，不提交公证）。Launchpad 会替你下载并安装；只有在不使用 Launchpad、希望通过手动调用 `vphone-cli` 实现彻底无 `sudo` 时才需要自行下载。 |
+| `vphone-skills-<version>.zip` | `vphone-guest-control` 智能体技能，让 Claude Code、Codex 等编程智能体操作 vphone。添加此文件之前的版本没有它。 |
+
+要打开未经公证的版本，先打开一次，然后前往**系统设置 > 隐私与安全性**，点击**仍要打开**。
+
+## 已公证的 Launchpad 版本
+
+| 系列 | 已公证 | 未公证 |
+| --- | --- | --- |
+| 3.2 | 3.2.0 | — |
+| 3.1 | 3.1.1 | 3.1.0 |
+| 3.0 | 3.0.0, 3.0.1 | — |
+| 2.21 | — | 2.21.0 |
+| 2.20 | — | 2.20.0 |
+| 2.19 | 2.19.0 | — |
+| 2.18 | 2.18.0 | — |
+| 2.17 | 2.17.0, 2.17.1, 2.17.2 | — |
+| 2.16 | — | 2.16.0, 2.16.1 |
+| 2.15 | 2.15.0 | 2.15.1, 2.15.2 |
+| 2.14 | 2.14.0 | 2.14.1, 2.14.2 |
+| 2.13 | 2.13.0 | 2.13.1, 2.13.2, 2.13.3, 2.13.4, 2.13.5, 2.13.6, 2.13.7, 2.13.8 |
+| 2.12 | 2.12.0, 2.12.2 | 2.12.1 |
+| 2.11 | 2.11.0 | — |
+| 2.10 | 2.10.1 | — |
+| 2.9 | 2.9.0, 2.9.1, 2.9.2 | 2.9.3, 2.9.4, 2.9.5 |
+| 2.8 | 2.8.0 | — |
+| 2.7 | 2.7.0 | — |
+| 2.6 | 2.6.0 | 2.6.1 |
+| 2.5 | 2.5.0 | 2.5.1 |
+| 2.4 | 2.4.0, 2.4.1 | 2.4.2 |
+| 2.3 | 2.3.0 | 2.3.1, 2.3.2 |
+| 2.2 | 2.2.0, 2.2.2, 2.2.3, 2.2.4, 2.2.5 | 2.2.1 |
+| 2.1 | 2.1.0, 2.1.1, 2.1.2 | 2.1.3, 2.1.4, 2.1.5, 2.1.6, 2.1.7 |
+| 2.0 | 2.0.4, 2.0.5, 2.0.6, 2.0.8, 2.0.9 | — |
+
+没有 2.0.7 和 2.10.0 版本。
+
+## 匹配 Launchpad 与 VPhone.bundle
+
+请使用与 Launchpad 同一系列的 `VPhone.bundle`。系列是版本号的前两个数字：Launchpad 3.2.0 属于 3.2 系列，可以与任何 `VPhone.bundle` 3.2.x 配合使用。
+
+| Launchpad | VPhone.bundle |
+| --- | --- |
+| 3.2.x | 3.2.x |
+| 3.1.x | 3.1.x |
+| 3.0.x | 3.0.x |
+| 2.21.x | 2.21.x |
+| 2.20.x | 2.20.x |
+| 2.19.x | 2.19.x |
+| 2.18.x | 2.18.x |
+| 2.17.x | 2.17.x |
+| 2.16.x | 2.16.x |
+| 2.15.x | 2.15.x |
+| 2.14.x | 2.14.x |
+| 2.13.x | 2.13.x |
+| 2.12.x | 2.12.x |
+| 2.11.x | 2.11.x |
+| 2.10.x | 2.10.x |
+| 2.9.x | 2.9.x |
+| 2.8.x | 2.8.x |
+| 2.7.x | 2.7.x |
+| 2.6.x | 2.6.x |
+| 2.5.x | 2.5.x |
+| 2.4.x | 2.4.x |
+| 2.3.x | 2.3.x |
+| 2.2.x | 2.2.x |
+| 2.1.x | 2.1.x |
+| 2.0.x | 2.0.x |
+
+在同一系列中，请安装最新的 `VPhone.bundle`。补丁版本只修复问题，不会改变 Launchpad 与 bundle 的配合方式。
+
+从 3.0 起，Launchpad 只接受与自己同一系列的 `VPhone.bundle`。Launchpad 3.2.y 可以与所有 `VPhone.bundle` 3.2.x 配合使用，并拒绝其他任何系列，无论更旧（3.1、3.0 和 2.x）还是更新（3.3 及以后）。Launchpad 2.21 及更早版本只检查最低版本，因此可能会列出并提供 3.x 的 `VPhone.bundle`。不要在这些版本中安装它；请先更新 Launchpad。
+
+> [!NOTE]
+> Launchpad 不会自动更新。请从版本页面下载新版本，替换旧的 App。
+
+## 近期系列新增的内容
+
+| 系列 | 新增 | 说明 |
+| --- | --- | --- |
+| 3.2 | 支持搭载 M2 或更新芯片的 Mac，并新增热快照、网络弱网调节、蜂窝/气压计/WebGPU 支持以及 Hypervisor 与恢复可靠性修复。 | Launchpad 3.2 需要 3.2 的 bundle。 |
+| 3.1 | `vphone-cli` 以你的身份创建和更新虚拟机，不需要 `sudo`。 | Launchpad 3.1 需要 3.1 的 bundle。 |
+| 3.0 | 只有一种配置：`vphone-hv`，SIP 保持完全启用。需要搭载 M3 或更新芯片、运行 macOS 15.2 或更新版本的 Mac。请参阅[宿主机设置](host-setup.md)。 | Launchpad 3.0 需要 3.0 的 bundle。搭载 M1 或 M2 的 Mac 继续使用 2.x。 |
+| 2.15 | HomeView | 请将 Launchpad 2.15 与同系列的 bundle 搭配使用，这样 New Machine 会为 `HomeAccessory17,1` 和 `HomeAccessory17,2` 选择 `homeview` 预设。 |
+| 2.14 | 从文件载入补丁预设：预设选择器中的 **Other…**，或 `--preset <path>` | Launchpad 2.14 需要 2.14 的 bundle。 |
+| 2.13 | Apple TV 4K（第 4 代） | 请将 Launchpad 2.13 与同系列的 bundle 搭配使用，这样 New Machine 会为 `AppleTV18,1` 选择 `tvos-4k` 预设。 |
+
+## 2.x 版本
+
+3.0 和 3.1 只能在搭载 M3 或更新芯片的 Mac 上运行，之后的版本也能在 M2 上运行。搭载 M1 的 Mac 请继续使用 2.x：2.x 版本连同其 Launchpad 和 `VPhone.bundle` 仍保留在[版本页面](https://github.com/Lakr233/vphone-cli/releases)上，并需要按 [2.21 手册中的宿主机设置](https://github.com/Lakr233/vphone-cli/blob/2.21.0/Documents/zh/get-started/host-setup.md)放宽 SIP。
+
+2.x 创建的虚拟机能在 3.x 所支持的任何 Mac 上用 3.x 启动。在 Launchpad 中，请先把每台虚拟机绑定到 3.0 的 bundle（`vphone-launchpad-cli vm set-bundle <name> <version>`）；Launchpad 不会启动绑定到 2.x bundle 的虚拟机。2.x 设为使用 Apple 启动 ROM 的虚拟机会改用 bundle 自带的 OpenAVB 和 OpenSEP 启动。设为 `bridged` 网络的虚拟机会改用 NAT，并通过 DHCP 获取地址；3.0 已不再提供桥接网络。模板按系列区分，3.0 不会复用 2.x 的模板：为每种设备和 iOS 版本创建第一台虚拟机时，会构建一个新模板。
+
+## 1.x 版本
+
+1.x 创建的虚拟机无法在 2.x 中启动。1.x 请参阅 [1.0.14 版本](https://github.com/Lakr233/vphone-cli/releases/tag/1.0.14)。
+
+## 另请参阅
+
+- [快速开始](quick-start.md)
+- [Core Bundle](../launchpad/core-bundles.md)
+- [Launchpad 命令行](../launchpad/launchpad-cli.md)
