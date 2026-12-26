@@ -18,6 +18,7 @@
 // CryptexFilesystemPatcherProcess.swift.
 
 import CryptoKit
+import Darwin
 import Foundation
 import Img4tool
 import VPhoneArchiveKit
@@ -25,7 +26,7 @@ import VPhoneCoreKit
 import VPhonePatchKit
 
 /// Patcher for the Filesystem payload.
-public final class CryptexFilesystemPatcher: BufferedPatcher {
+public final class CryptexFilesystemPatcher: BufferedPatcher, PatchOutcomeReporting {
     public let component = "Filesystem"
     public let restoreDir: URL
     public let verbose: Bool
@@ -46,6 +47,11 @@ public final class CryptexFilesystemPatcher: BufferedPatcher {
     /// `noowners` APFS target volume. Applied offline onto the raw image after
     /// detach via `VPhoneAPFSInodeTable.applyLedger`.
     var targetOwnershipLedger: VPhoneAPFSOwnershipLedger?
+    /// What became of ``FirmwareRestoreImagePatchSet/frameSize``: known only
+    /// with the image mounted, so `findAll()` cannot say.
+    var frameSizeResult: FrameSizeResult?
+    /// Every part of ``FirmwareRestoreImagePatchSet/watchAudio`` is in the image.
+    var watchAudioComplete = false
     /// `st_dev` of the mounted target volume while `targetOwnershipLedger` is
     /// active, so host-side temp file operations never pollute the guest ledger.
     var targetMountDevice: dev_t?
@@ -72,8 +78,10 @@ public final class CryptexFilesystemPatcher: BufferedPatcher {
             for tmp in tmpDirectories {
                 try? FileManager.default.removeItem(at: tmp)
             }
+            VPhoneWorkFolderGuard.shared.cleanedUp()
         } else {
-            fputs("warning: filesystem patch image is still attached; left VM work files in \(restoreDir.path)\n", stderr)
+            let left = tmpDirectories.map(\.path).joined(separator: ", ")
+            fputs("warning: filesystem patch image is still attached; left \(left)\(VPhoneWorkFolderGuard.shared.note)\n", stderr)
         }
     }
 
@@ -93,19 +101,60 @@ public final class CryptexFilesystemPatcher: BufferedPatcher {
         }
     }
 
-    /// One record per step the gate lets through. The merge itself is the
-    /// patcher: the pipeline builds it only when the merge is on.
-    public func findAll() throws -> [PatchRecord] {
-        Self.steps.filter { gate.isEnabled($0.identifier) && applies($0.identifier) }.map { step in
-            PatchRecord(
-                patchID: step.identifier,
-                component: "",
-                fileOffset: 0,
-                originalBytes: Data(),
-                patchedBytes: Data(),
-                description: step.description,
-            )
+    /// The steps this guest has no use for. A step that finds nothing to
+    /// change throws, so there is no other silent outcome here.
+    var patchesNotNeeded: [String: String] {
+        var facts = Dictionary(uniqueKeysWithValues: Self.steps.map(\.identifier)
+            .filter { $0 != FirmwareRestoreImagePatchSet.surfaceCompression && !applies($0) }
+            .map { ($0, "the guest is a \(guestFamily.rawValue)") })
+        if case let .notNeeded(fact) = frameSizeResult?.outcome {
+            facts[FirmwareRestoreImagePatchSet.frameSize] = fact
         }
+        return facts
+    }
+
+    var patchesInPlace: Set<String> {
+        frameSizeResult?.outcome == .alreadyInPlace ? [FirmwareRestoreImagePatchSet.frameSize] : []
+    }
+
+    var patchesLeftOut: [String: FirmwarePatchLeftOut] {
+        guard case let .leftOut(leftOut) = frameSizeResult?.outcome else { return [:] }
+        return [FirmwareRestoreImagePatchSet.frameSize: leftOut]
+    }
+
+    var recordsFromApply: [PatchRecord] {
+        (watchAudioComplete ? [Self.record(of: FirmwareRestoreImagePatchSet.watchAudio)] : [])
+            + (frameSizeResult?.record.map { [$0] } ?? [])
+    }
+
+    var patchesUntriedByVersion: Set<String> {
+        let step = FirmwareRestoreImagePatchSet.surfaceCompression
+        return applies(step) ? [] : [step]
+    }
+
+    /// The steps whose outcome only the merge knows.
+    static let stepsDecidedByMerge: Set<String> = [
+        FirmwareRestoreImagePatchSet.frameSize, FirmwareRestoreImagePatchSet.watchAudio,
+    ]
+
+    /// One record per step the gate lets through, but for those whose record
+    /// comes from the merge. The merge itself is the patcher: the pipeline
+    /// builds it only when the merge is on.
+    public func findAll() throws -> [PatchRecord] {
+        Self.steps.map(\.identifier).filter {
+            gate.isEnabled($0) && applies($0) && !Self.stepsDecidedByMerge.contains($0)
+        }.map(Self.record(of:))
+    }
+
+    private static func record(of identifier: String) -> PatchRecord {
+        PatchRecord(
+            patchID: identifier,
+            component: "",
+            fileOffset: 0,
+            originalBytes: Data(),
+            patchedBytes: Data(),
+            description: steps.first { $0.identifier == identifier }?.description ?? "",
+        )
     }
 
     static let steps: [(identifier: String, description: String)] = [
@@ -117,6 +166,7 @@ public final class CryptexFilesystemPatcher: BufferedPatcher {
         (FirmwareRestoreImagePatchSet.launchdCacheLoader, "Patch launchd_cache_loader"),
         (FirmwareRestoreImagePatchSet.virtualBluetooth, "Enable LE connections over the virtual Bluetooth controller"),
         (FirmwareRestoreImagePatchSet.watchAudio, "Install the virtio sound HAL plugin for a watch"),
+        (FirmwareRestoreImagePatchSet.frameSize, "Submit display frames in the size the guest's kernel accepts"),
         (FirmwareRestoreImagePatchSet.debugserver, "Re-sign debugserver so it can attach in the guest"),
         (FirmwareRestoreImagePatchSet.launchdJetsam, "Patch launchd's jetsam panic guard"),
         (FirmwareRestoreImagePatchSet.trustedDarwinOS, "Restore as trusted darwinOS and add cryptexctl"),
@@ -280,7 +330,11 @@ public final class CryptexFilesystemPatcher: BufferedPatcher {
             if gate.isEnabled(FirmwareRestoreImagePatchSet.watchAudio), applies(FirmwareRestoreImagePatchSet.watchAudio) {
                 print("- Adding the watch speaker…")
                 try addWatchAudio(targetMount: targetMount)
-                try patchWatchAudioBudget(targetMount: targetMount)
+                watchAudioComplete = try patchWatchAudioBudget(targetMount: targetMount)
+            }
+            if gate.isEnabled(FirmwareRestoreImagePatchSet.frameSize) {
+                print("- Comparing the display frame sizes…")
+                try matchFrameSize(targetMount: targetMount)
             }
             if gate.isEnabled(FirmwareRestoreImagePatchSet.debugserver) {
                 print("- Re-signing debugserver for in-guest attach…")
@@ -316,8 +370,7 @@ public final class CryptexFilesystemPatcher: BufferedPatcher {
             )
             print("  [+] Updated \(patchedInodes) APFS inodes")
         }
-        try convertToUDRWImage(input: targetImagePath, output: newDmgPath)
-        try? FileManager.default.removeItem(at: targetImagePath)
+        try moveMergedImage(from: targetImagePath, to: newDmgPath)
         let metadata = try getAeaMetadata(restoreDir.appending(path: osPath))
         let key = try getAeaKey(restoreDir.appending(path: osPath), metadata: metadata)
         let finalFile = newDmgPath.appendingPathExtension("aea")
@@ -367,6 +420,24 @@ public final class CryptexFilesystemPatcher: BufferedPatcher {
         let tmpDir = restoreDir.appending(path: ".filesystem-patch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: false)
         tmpDirectories.append(tmpDir)
+        VPhoneWorkFolderGuard.shared.made(tmpDir)
         return tmpDir
+    }
+
+    /// Creates a private mount-point directory under /private/var/tmp so
+    /// rootless `diskutil image attach` does not target an external `noowners`
+    /// volume, while keeping large working images beside `restoreDir`.
+    func createMountDir() throws -> URL {
+        var template = Array("/private/var/tmp/vphone-cryptex-mnt.XXXXXXXX".utf8CString)
+        let created = template.withUnsafeMutableBufferPointer { buffer in
+            mkdtemp(buffer.baseAddress!).map { String(cString: $0) }
+        }
+        guard let created else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        let mountDir = URL(fileURLWithPath: created, isDirectory: true)
+        tmpDirectories.append(mountDir)
+        VPhoneWorkFolderGuard.shared.made(mountDir)
+        return mountDir
     }
 }

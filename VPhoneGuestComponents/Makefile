@@ -70,10 +70,11 @@ BATTERYHEALTHFIX_INCLUDES := $(wildcard BatteryHealthFix/*.h)
 # the hinge and device motion state streams from.
 DEVICEHUBFIX := $(STAGE)/devicehubfix/libdevicehubfix.dylib
 DEVICEHUBFIX_SOURCES := $(sort $(wildcard DeviceHubFix/*.c) $(wildcard DeviceHubFix/*.m))
-DEVICEHUBFIX_INCLUDES := $(wildcard DeviceHubFix/*.h) Hinge/VPhoneHingeState.h Hinge/VPhoneHingeSweep.h
+DEVICEHUBFIX_INCLUDES := $(wildcard DeviceHubFix/*.h) Shared/CryptexDDISEPStorage.h Hinge/VPhoneHingeState.h Hinge/VPhoneHingeSweep.h
 DEVICEHUBFIX_DYNAMIC_LOOKUP_SYMS := \
 	'-Wl,-U,_$$s19CoreDeviceUtilities28MediaStreamSupportedFeaturesV7currentACvgZ' \
-	'-Wl,-U,_$$s19CoreDeviceUtilities07CurrentB0V20isCustomerRestrictedSbvg'
+	'-Wl,-U,_$$s19CoreDeviceUtilities07CurrentB0V20isCustomerRestrictedSbvg' \
+	'-Wl,-U,_cryptex_signature_lock_with_sep'
 # SystemConfiguration for the imports it interposes in configd and lockdownd
 # (its iOS headers mark them unavailable, so the source declares them), IOKit
 # for the NVRAM read. The policy beside it is pure CoreFoundation, so the host
@@ -147,8 +148,8 @@ HOMEPODSETUP := $(STAGE)/homepodsetup/vphone-homepod-setup
 HOMEPODSETUP_SOURCES := $(call find_sources,HomePodSetup)
 HOMEPODSETUP_INPUTS := $(call find_headers,HomePodSetup) HomePodSetup/com.vphone.homepod-setup.plist
 VISIONOSPREFERENCES := $(STAGE)/visionospreferences/vphone-visionos-preferences
-VISIONOSPREFERENCES_SOURCES := $(call find_sources,VisionOSPreferences)
-VISIONOSPREFERENCES_INPUTS := $(call find_headers,VisionOSPreferences) VisionOSPreferences/com.vphone.visionos-preferences.plist
+VISIONOSPREFERENCES_SOURCES := $(call find_sources,VisionOSPreferences) HomePodSetup/HomePodSetupProcesses.m
+VISIONOSPREFERENCES_INPUTS := $(call find_headers,VisionOSPreferences) HomePodSetup/HomePodSetupProcesses.h VisionOSPreferences/com.vphone.visionos-preferences.plist
 HOMEVIEW := $(STAGE)/homeview/libvphonehomeview.dylib
 TVSETUPFOCUS := $(STAGE)/tvsetupfocus/libvphonetvsetupfocus.dylib
 TVSETUPFOCUS_SOURCES := $(call find_sources,TVSetupFocus)
@@ -557,13 +558,45 @@ $(FOLDDISPLAY): $(FOLDDISPLAY_SOURCES) $(FOLDDISPLAY_INPUTS) | $(STAGE)/folddisp
 test-accelerometer:
 	@mkdir -p $(OUT)
 	xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -IAccelerometer \
-		-o $(OUT)/AccelerometerTests Tests/AccelerometerTests.m Accelerometer/VPhoneOrientationSink.m -framework Foundation
+		-o $(OUT)/AccelerometerTests Tests/AccelerometerTests.m Accelerometer/VPhoneOrientationSink.m \
+		Accelerometer/VPhoneSpringBoardOrientation.m -framework Foundation
 	@$(OUT)/AccelerometerTests
+
+.PHONY: test-springboard-orientation
+test-springboard-orientation:
+	@mkdir -p $(OUT)
+	xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -IAccelerometer \
+		-o $(OUT)/SpringBoardOrientationTests Tests/SpringBoardOrientationTests.m \
+		Accelerometer/VPhoneSpringBoardOrientation.m -framework Foundation
+	@$(OUT)/SpringBoardOrientationTests
+
+.PHONY: test-orientation-sink
+test-orientation-sink:
+	@mkdir -p $(OUT)
+	xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -IAccelerometer \
+		-o $(OUT)/OrientationSinkTests Tests/OrientationSinkTests.m \
+		Accelerometer/VPhoneOrientationSink.m -framework Foundation
+	@$(OUT)/OrientationSinkTests
+
+# What every process is told about the Duo's render displays, and what the Mac
+# is shown of the external one.
+.PHONY: test-external-display
+test-external-display:
+	@mkdir -p $(OUT)
+	xcrun --sdk macosx clang -arch arm64 -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function \
+		-o $(OUT)/ExternalDisplayTests Tests/ExternalDisplayTests.m FoldDisplay/FoldDisplaySupport.m \
+		-framework Foundation -framework CoreGraphics
+	@$(OUT)/ExternalDisplayTests
+	@$(OUT)/ExternalDisplayTests not-listed
+	xcrun --sdk macosx clang -arch arm64 -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function \
+		-o $(OUT)/ExternalPictureTests Tests/ExternalPictureTests.m FoldDisplay/FoldDisplaySupport.m \
+		-framework Foundation -framework CoreGraphics -framework QuartzCore
+	@$(OUT)/ExternalPictureTests
 
 # The hinge's transport and, on a Mac whose IOKit has them, the host-control
 # dictionaries serialized, read back and wrapped in a vendor-defined event as
 # the guest library does.
-test-hinge: test-hinge-sweep test-hinge-startup
+test-hinge: test-hinge-sweep test-hinge-startup test-external-display
 	@mkdir -p $(OUT)
 	xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror -IHinge \
 		-o $(OUT)/HingeTests Tests/HingeTests.m -framework Foundation
@@ -657,7 +690,7 @@ test-visionos-ipc:
 		-o $(OUT)/VisionOSIPCTests VisionOSIPC/Tests/VisionOSIPCTests.c
 	@$(OUT)/VisionOSIPCTests
 
-$(CRYPTEXSTAGING): $(CRYPTEXSTAGING_SOURCE)
+$(CRYPTEXSTAGING): $(CRYPTEXSTAGING_SOURCE) Shared/CryptexDDISEPStorage.h
 	@mkdir -p $(STAGE)/cryptexstaging
 	xcrun --sdk appletvos clang -arch arm64e -mtvos-version-min=27.0 -Os \
 		-Wall -Wextra -Werror -Wno-unused-parameter -dynamiclib \
@@ -678,6 +711,13 @@ $(HOMEVIEW): HomeView/libvphonehomeview.m
 		-Wall -Wextra -Werror -dynamiclib -install_name /usr/lib/vphome \
 		-o $@ $< -framework Network -framework Foundation -Wl,-not_for_dyld_shared_cache
 	@codesign --force --sign - $@
+
+.PHONY: test-homeview-network
+test-homeview-network:
+	@mkdir -p $(OUT)
+	xcrun --sdk macosx clang -arch arm64 -O1 -fobjc-arc -Wall -Wextra -Werror \
+		-o $(OUT)/HomeViewNetworkTests Tests/HomeViewNetworkTests.m -framework Network -framework Foundation
+	@$(OUT)/HomeViewNetworkTests
 
 $(TVSETUPFOCUS): $(TVSETUPFOCUS_SOURCES) $(TVSETUPFOCUS_INPUTS)
 	@mkdir -p $(STAGE)/tvsetupfocus
@@ -807,7 +847,8 @@ test-raw-motion:
 	@cp $(OUT)/RawMotionLifecycleTests $(OUT)/raw-motion-scope/System/Library/CoreServices/SpringBoard.app/SpringBoard
 	@$(OUT)/raw-motion-scope/System/Library/CoreServices/SpringBoard.app/SpringBoard
 
-test-gyroscope:
+# With the other library on backboardd's HID services, so CI runs them together.
+test-gyroscope: test-accelerometer test-springboard-orientation test-orientation-sink
 	@mkdir -p $(OUT)
 	xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror -IGyroscope \
 		-o $(OUT)/GyroscopeTests Tests/GyroscopeTests.m -framework Foundation
@@ -854,6 +895,24 @@ test-vcam-prewarm:
 		-o $(OUT)/VCamPrewarmScanTests \
 		Tests/VCamPrewarmScanTests.c VCamCaptured/Prewarm/VCamPrewarmScan.c
 	@$(OUT)/VCamPrewarmScanTests
+
+# Host proof harness for the scan that finds the clock check of the session graph.
+.PHONY: test-vcam-graph
+test-vcam-graph:
+	@mkdir -p $(OUT)
+	xcrun --sdk macosx clang -O1 -fsanitize=address,undefined -Wall -Wextra -Werror -IVCamCaptured/Graph \
+		-o $(OUT)/VCamGraphScanTests \
+		Tests/VCamGraphScanTests.c VCamCaptured/Graph/VCamGraphScan.c
+	@$(OUT)/VCamGraphScanTests
+
+# Host proof harness for the overrides of the synthetic camera device and stream.
+.PHONY: test-vcam-overrides
+test-vcam-overrides:
+	@mkdir -p $(OUT)
+	xcrun --sdk macosx clang -O1 -fobjc-arc -fsanitize=address,undefined -Wall -Wextra -Wno-unused-parameter -Werror \
+		-IVCamCaptured -IVCamCaptured/Synthetic -o $(OUT)/VCamSyntheticOverridesTests \
+		Tests/VCamSyntheticOverridesTests.m VCamCaptured/Synthetic/VCamSyntheticOverrides.m -framework Foundation
+	@$(OUT)/VCamSyntheticOverridesTests
 
 # Host proof harness for the gate that runs cameracaptured's frame drive only
 # while a camera client exists.
@@ -912,15 +971,36 @@ test-backboard-wirelessperception:
 		-o $(OUT)/BackboardWirelessPerceptionTests Tests/BackboardWirelessPerceptionTests.c
 	@$(OUT)/BackboardWirelessPerceptionTests
 
+.PHONY: test-jetsam-limits
+test-jetsam-limits:
+	@mkdir -p $(OUT)
+	xcrun --sdk macosx clang -arch arm64 -O1 -Wall -Wextra -Werror -Wno-unused-function \
+		-fsanitize=address,undefined \
+		-o $(OUT)/JetsamLimitsTests Tests/JetsamLimitsTests.c
+	@$(OUT)/JetsamLimitsTests
+
+# The launchd hook's tests: CI names this target.
 .PHONY: test-boot-root
-test-boot-root:
+test-boot-root: test-jetsam-limits
 	@mkdir -p $(OUT)
 	xcrun --sdk macosx clang -arch arm64 -O1 -Wall -Wextra -Werror \
 		-o $(OUT)/BootRootTests Tests/BootRootTests.c
 	@$(OUT)/BootRootTests
 
-.PHONY: test-x1-task-exceptions
-test-x1-task-exceptions:
+.PHONY: test-x1-exception-port test-x1-task-exceptions
+test-x1-exception-port:
+	@mkdir -p $(OUT)/generated/x1-exception-port
+	xcrun --sdk macosx mig -arch arm64 -isysroot $(MACOS_SDK) \
+		-server /dev/null -user /dev/null \
+		-sheader $(OUT)/generated/x1-exception-port/mach_excServer.h \
+		-header $(OUT)/generated/x1-exception-port/mach_exc.h $(MACH_EXC_DEFS)
+	xcrun --sdk macosx clang -arch arm64 -Wall -Wextra -Werror -fsanitize=address,undefined \
+		-I$(OUT)/generated/x1-exception-port -ILaunchHook -o $(OUT)/X1ExceptionPortTests \
+		Tests/X1ExceptionPortTests.c LaunchHook/VPhoneX1Emulation.c LaunchHook/VPhoneX1Lowering.c
+	@$(OUT)/X1ExceptionPortTests
+
+# CI runs this one; it brings the port test along.
+test-x1-task-exceptions: test-x1-exception-port
 	@mkdir -p $(OUT)
 	xcrun --sdk macosx clang -Wall -Wextra -Werror -fsanitize=address,undefined \
 		-o $(OUT)/X1TaskExceptionTests Tests/X1TaskExceptionTests.c
@@ -982,6 +1062,18 @@ test-paravirt-encoder:
 		-o $(OUT)/ParavirtEncoderEndEncodingTests Tests/ParavirtEncoderEndEncodingTests.m SystemHook/VPhoneParavirtEncoder.c \
 		-framework Foundation -framework Metal
 	@$(OUT)/ParavirtEncoderEndEncodingTests $(OUT)/ParavirtEncoderMockDriver.dylib
+
+.PHONY: test-paravirt-memoryless
+test-paravirt-memoryless:
+	@mkdir -p $(OUT)
+	xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined \
+		-DVP_PARAVIRT_MOCK_DRIVER -dynamiclib \
+		-o $(OUT)/ParavirtMemorylessMockDriver.dylib Tests/ParavirtMemorylessClearTests.m \
+		-framework Foundation -framework Metal
+	xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined \
+		-o $(OUT)/ParavirtMemorylessClearTests Tests/ParavirtMemorylessClearTests.m SystemHook/VPhoneParavirtMemoryless.c \
+		-framework Foundation -framework Metal
+	@$(OUT)/ParavirtMemorylessClearTests $(OUT)/ParavirtMemorylessMockDriver.dylib
 
 .PHONY: test-mach-ports-compat
 test-mach-ports-compat: $(MACHPORTS_STAMP)

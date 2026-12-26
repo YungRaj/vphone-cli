@@ -18,7 +18,11 @@ public enum VPhoneDetachedProcess {
     }
 
     /// Starts `executable` in a new session with no descriptor of ours
-    /// inherited. `logFile` must exist; it is never created or truncated.
+    /// inherited except an explicitly supplied machine launch lock, or a
+    /// descriptor to read instead of /dev/null (`standardInput`). `logFile`
+    /// must exist; it is never created or truncated.
+    /// `suspended` leaves the child stopped before its first instruction, until
+    /// it gets SIGCONT.
     /// `disclaim` makes the child responsible for itself, so macOS does not
     /// attribute it to the caller. Throws when `posix_spawn` fails, which
     /// includes opening the log.
@@ -28,11 +32,20 @@ public enum VPhoneDetachedProcess {
         cwd: URL? = nil,
         logFile: URL,
         disclaim: Bool,
+        launchLock: VPhoneMachineLaunchLock? = nil,
+        standardInput: Int32? = nil,
+        suspended: Bool = false,
     ) throws -> pid_t {
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }
-        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        let flags = POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK
+        posix_spawnattr_setflags(&attributes, Int16(suspended ? flags | POSIX_SPAWN_START_SUSPENDED : flags))
+        // A child started from a dispatch thread would inherit that thread's
+        // mask, which blocks SIGTERM.
+        var signals = sigset_t()
+        sigemptyset(&signals)
+        posix_spawnattr_setsigmask(&attributes, &signals)
         // Private libSystem call that Chromium and LLDB use for the same
         // reason. Without it the child still runs, just attributed to us.
         if disclaim, let symbol = dlsym(dlopen(nil, RTLD_NOW), "responsibility_spawnattrs_setdisclaim") {
@@ -42,7 +55,24 @@ public enum VPhoneDetachedProcess {
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
-        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
+        if let launchLock {
+            let fd = launchLock.descriptor
+            guard fd >= 0 else { throw POSIXError(.EBADF) }
+            let target = VPhoneMachineLaunchLock.childDescriptor
+            // Darwin leaves FD_CLOEXEC set for dup2(fd, fd). Explicitly inherit
+            // the descriptor when open() already returned the target number.
+            let result = if fd == target {
+                posix_spawn_file_actions_addinherit_np(&actions, target)
+            } else {
+                posix_spawn_file_actions_adddup2(&actions, fd, target)
+            }
+            guard result == 0 else { throw POSIXError(.init(rawValue: result) ?? .EIO) }
+        }
+        if let standardInput {
+            posix_spawn_file_actions_adddup2(&actions, standardInput, 0)
+        } else {
+            posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
+        }
         posix_spawn_file_actions_addopen(&actions, 1, logFile.path, O_WRONLY | O_APPEND, 0)
         posix_spawn_file_actions_adddup2(&actions, 1, 2)
         if let cwd {
@@ -56,7 +86,9 @@ public enum VPhoneDetachedProcess {
         let argv = ([executable.path] + arguments).map { strdup($0) } + [nil]
         defer { argv.forEach { free($0) } }
         var pid: pid_t = 0
-        let result = posix_spawn(&pid, executable.path, &actions, &attributes, argv, environ)
+        let result = withExtendedLifetime(launchLock) {
+            posix_spawn(&pid, executable.path, &actions, &attributes, argv, environ)
+        }
         guard result == 0 else {
             // posix_spawn does not say which of its steps failed, so name the
             // log or the launcher only when one of them is plainly at fault.

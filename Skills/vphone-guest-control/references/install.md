@@ -14,11 +14,10 @@ already shows as done. Steps 1 and 2 happen once per Mac, by the Mac's owner.
 
 ## Host requirements
 
-- Apple Silicon M2 or newer (checked on M2, M3, M4, M5 and M6), macOS 15.2 or
+- Apple Silicon (checked on M1, M2, M3, M4, M5 and M6), macOS 15.2 or
   newer, on a physical Mac. `vphone-hv`, the VM process, does not run inside
-  another macOS VM. 3.x does not run on M1: those Macs stay on a 2.x
-  release (still downloadable), with the SIP setup in that release's manual.
-  Tell the owner instead of trying 3.0 there.
+  another macOS VM. M1 needs 3.3.0 or newer. On a Mac with 8 GB of memory,
+  give a machine 4 GB and run one at a time.
 - SIP stays fully enabled. `vphone-hv` uses Apple's public
   `Hypervisor.framework` and needs no macOS Recovery step, no `csrutil` and no
   boot-args; see `Documents/en/get-started/host-setup.md`.
@@ -37,8 +36,9 @@ Recovery and are the owner's call. Say which check failed and stop.
    `vphone-launchpad-<version>.zip` only when the release has no notarized one;
    macOS blocks it the first time, and the user must open System Settings >
    Privacy & Security and click **Open Anyway**.
-3. Unzip and move the app to `/Applications`. Launchpad does not update itself:
-   to update, download the new version and replace the app.
+3. Unzip and move the app to `/Applications`. To update a notarized Launchpad
+   3.4.3 or newer, the user chooses **Check for Updates…** in its app menu; it
+   never checks by itself. Replace an older or not notarized one by hand.
 4. Open it once. On first launch the user completes Host Setup: allow
    Developer Tools access, and install the helper (it asks for an administrator
    password). Developer Tools access takes effect as soon as the switch is on;
@@ -67,10 +67,9 @@ machine.
 Launchpad and the bundle must share a **series**: the first two numbers of the
 version. Launchpad X.Y.z works with any X.Y.w bundle, and the reverse. Patch
 releases inside a series stay interchangeable, so take the newest in the series.
-From 3.0, Launchpad refuses every bundle outside its own series, older or
-newer. Launchpad 2.21 and older check only a minimum version, so they may list
-and offer `VPhone.bundle` 3.0; do not install it there, update Launchpad to 3.0
-first.
+Launchpad refuses every bundle outside its own series, older or newer. 1.x and
+2.x are deprecated: replace a 2.x Launchpad with the newest one before you
+install a bundle (`Documents/en/legacy/versions.md`).
 
 ```sh
 vphone-launchpad-cli bundle install-release X.Y.z       # an explicit version of Launchpad's series

@@ -105,6 +105,12 @@ public struct VPhoneGuestDevice: Sendable, Equatable {
         family == .iPad
     }
 
+    /// The iPhone that folds. The guest's fold and external display components
+    /// do nothing on any other model.
+    public var isFoldable: Bool {
+        self == .iPhone19_4
+    }
+
     public var usesTVOS: Bool {
         family.usesTVOS
     }
@@ -393,7 +399,7 @@ public struct VPhoneGuestDevice: Sendable, Equatable {
     /// Initial headless bring-up canvas, not the physical stereo display.
     public static let realityDevice14_1 = VPhoneGuestDevice(
         family: .vision, productType: "RealityDevice14,1", deviceClass: "n301ap",
-        productName: "Apple Vision Pro (research)",
+        productName: "Apple Vision Pro",
         screen: .init(width: 1280, height: 720, pixelsPerInch: 72, scale: 1.0)
     )
 

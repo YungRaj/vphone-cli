@@ -28,7 +28,7 @@ extension VPhoneBootCommand {
         return try VPhoneVirtualMachine.Options(
             configURL: config,
             nvramURL: manifest.resolve(path: manifest.nvramStorage, in: vmDir),
-            diskURL: manifest.resolve(path: manifest.diskImage, in: vmDir),
+            disk: VPhoneMachineDisk(of: VPhoneBundle(url: vmDir, manifest: manifest)),
             cpuCount: Int(manifest.cpuCount),
             memorySize: manifest.memorySize,
             minimumMemorySize: manifest.minimumMemorySize,
@@ -37,11 +37,13 @@ extension VPhoneBootCommand {
             screenHeight: manifest.screenConfig.height,
             screenPPI: manifest.screenConfig.pixelsPerInch,
             screenScale: manifest.screenConfig.scale,
+            screenRefreshRate: VPhoneDisplayRefreshRate.hertz(forMachineAt: vmDir, family: manifest.guestDevice.family),
             kernelDebugPort: kernelDebugPort,
             isDFU: dfu,
             headless: noGraphics,
             snapshotLoadDir: snapshotLoad,
             guestFamily: manifest.guestDevice.family,
+            guestDevice: manifest.guestDevice,
             isPadGuest: manifest.guestDevice.isPad,
             usesTVOS: manifest.guestDevice.usesTVOS,
             isTVGuest: manifest.guestDevice.family == .appleTV,
@@ -50,7 +52,7 @@ extension VPhoneBootCommand {
             isWatchGuest: manifest.guestDevice.family == .watch,
             isVisionOSGuest: isVisionOSGuest,
             restoredVisionOSVersion: restoredVisionOSVersion,
-            isFoldableGuest: manifest.guestDevice == .iPhone19_4
+            isFoldableGuest: manifest.guestDevice.isFoldable
         )
     }
 }

@@ -21,10 +21,10 @@ extension GuestAPI {
             return try processList(filter: optionalString(params, "filter"))
         case .processesKill:
             let (pid, name, signal) = try killRequest(params)
-            guard kill(pid_t(pid), signal) == 0 else {
+            guard kill(pid, signal) == 0 else {
                 throw GuestAPIError.fromErrno(errno, "kill(\(pid)): \(String(cString: strerror(errno)))")
             }
-            return ["pid": pid, "signal": name]
+            return ["pid": Int(pid), "signal": name]
         case .memoryJetsam:
             return try jetsamSnapshot()
         case .memoryWarning:
@@ -41,11 +41,8 @@ extension GuestAPI {
         }
     }
 
-    static func killRequest(_ params: [String: Any]) throws -> (pid: Int, name: String, signal: Int32) {
-        let pid = try integer(params, "pid")
-        guard pid > 1, pid != Int(getpid()) else {
-            throw GuestAPIError.invalidRequest("pid \(pid) cannot be signalled", hint: "pid must be greater than 1 and not vphoned's own process")
-        }
+    static func killRequest(_ params: [String: Any]) throws -> (pid: pid_t, name: String, signal: Int32) {
+        let pid = try GuestPaging.signalTarget(params["pid"])
         let name = optionalString(params, "signal")?.uppercased() ?? "TERM"
         guard let signal = signals[name.hasPrefix("SIG") ? String(name.dropFirst(3)) : name] else {
             throw GuestAPIError.invalidRequest("signal must be one of \(signals.keys.sorted().joined(separator: ", "))")
@@ -57,8 +54,9 @@ extension GuestAPI {
     /// optional until the guest payload is installed; callers get an explicit
     /// unavailable result rather than a synthetic scene snapshot.
     private static func inspectPoster(_ params: [String: Any]) throws -> [String: Any] {
-        let pid = try integer(params, "pid")
-        guard pid > 1 else { throw GuestAPIError.invalidRequest("pid must be a positive process id", hint: "pid must be an integer greater than 1") }
+        guard let pid = try GuestPaging.strictInt(params["pid"], name: "pid", range: 2 ... Int(Int32.max)) else {
+            throw GuestAPIError.invalidRequest("pid must be a positive process id", hint: "pid must be an integer between 2 and \(Int32.max)")
+        }
         let helper = "/usr/libexec/vphone-poster-inspect"
         guard access(helper, X_OK) == 0 else {
             return ["available": false, "pid": pid, "reason": "poster instrumented helper is not installed"]
@@ -236,6 +234,11 @@ extension GuestAPI {
         "STOP": SIGSTOP, "CONT": SIGCONT, "USR1": SIGUSR1, "USR2": SIGUSR2,
     ]
 
+    /// What icli's rows say about a process beside its pid, name and executable.
+    private static let icliUsage: Set = [
+        "ppid", "uid", "cpu_seconds", "age_seconds", "footprint_bytes", "resident_bytes",
+    ]
+
     /// The kernel's process list joined with resource usage, jetsam bands and
     /// the bundle identifier RunningBoard reports for app processes.
     private static func processList(filter: String?) throws -> [String: Any] {
@@ -248,7 +251,7 @@ extension GuestAPI {
             },
             uniquingKeysWith: { first, _ in first },
         )
-        let apps = (try? runningApps())?["apps"] as? [[String: Any]] ?? []
+        let apps = (try? GuestAppLookup.running()) ?? []
         let bundles = Dictionary(
             apps.compactMap { app -> (Int, String)? in
                 guard let pid = app["pid"] as? Int, let id = app["bundle_id"] as? String else { return nil }
@@ -264,7 +267,8 @@ extension GuestAPI {
             // Skip rows renamed between the list and per-PID sysctl snapshots.
             let name = String(data: comm, encoding: .utf8) ?? String(data: comm, encoding: .isoLatin1)
             guard let listed = row["name"] as? String, let name, listed.utf8.elementsEqual(name.utf8) else { return nil }
-            var process = row
+            // Usage comes from vphoned's own reading of the process, not icli's.
+            var process = row.filter { !icliUsage.contains($0.key) }
             process["p_comm_base64"] = comm.base64EncodedString()
             process["ppid"] = Int(usage.ppid)
             process["uid"] = Int(usage.uid)

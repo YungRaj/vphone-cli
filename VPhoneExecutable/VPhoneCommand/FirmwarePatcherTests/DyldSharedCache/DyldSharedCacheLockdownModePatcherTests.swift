@@ -147,16 +147,11 @@ private enum LockdownFixture {
         return destination
     }
 
-    /// Discard clones, and the scratch root with them once the last one is
-    /// gone, so a test run leaves nothing behind.
+    /// Discard clones. Their shared folder stays: another test may be making a
+    /// clone in it at this moment.
     static func discard(_ clones: URL...) {
         for clone in clones {
             try? FileManager.default.removeItem(at: clone)
-        }
-        let remaining = (try? FileManager.default
-            .contentsOfDirectory(atPath: scratchRoot.path)) ?? []
-        if remaining.isEmpty {
-            try? FileManager.default.removeItem(at: scratchRoot)
         }
     }
 }
@@ -353,7 +348,7 @@ struct DyldSharedCacheLockdownModeParityTests {
         let second = try DyldSharedCacheLockdownModePatcher.patch(chunksDirectory: clone, log: nil)
         #expect(second.verdict == .alreadyPatched)
         #expect(second.sitesWritten == 0)
-        #expect(second.sitesFound == 1)
+        #expect(second.guestOutcome == .alreadyInPlace)
         #expect(second.gateVMA == first.gateVMA)
         #expect(second.record == nil)
 
@@ -380,7 +375,7 @@ struct DyldSharedCacheLockdownModeParityTests {
             log: nil,
         )
         #expect(outcome.sitesWritten == 0)
-        #expect(outcome.sitesFound == 1)
+        #expect(outcome.guestOutcome == .applied)
         #expect(outcome.gateVMA == FrozenReference.gateVMA)
 
         let changed = try DirectoryComparison.changedNames(in: clone, against: pristine)

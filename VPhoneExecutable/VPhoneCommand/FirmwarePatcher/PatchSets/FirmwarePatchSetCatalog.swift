@@ -90,9 +90,10 @@ public enum FirmwarePatchSetCatalog {
 
     /// ProMotion: the 120 Hz timing for the paravirtual display.
     ///
-    /// On in `standard`. The host's mode is 60 Hz and Virtualization has no
-    /// setting for it; the guest renders at whatever rate the timing element
-    /// advertises, and the host scans out every frame it presents. A guest
+    /// On in `standard`. The choice also sets the host's display mode
+    /// (`VPhoneDisplayRefreshRate`), which the guest takes its rate from where the
+    /// patch finds no place, as on cloudOS 27.2. The guest renders at the rate the
+    /// timing element advertises, and the host scans out every frame it presents. A guest
     /// rendering twice as often costs up to twice the host CPU and GPU while it
     /// animates, and nothing while it is static. Blocking it per VM keeps 60 Hz.
     ///
@@ -138,13 +139,55 @@ public enum FirmwarePatchSetCatalog {
         "filesystem-boot-launchd_cache_loader_unsecure_cache_gate": FirmwareRestoreImagePatchSet.launchdCacheLoader,
     ]
 
-    /// The identifiers this bundle declares for ones a VM recorded, in order, each
-    /// once.
+    /// Patches that wrote what another one writes, old to the one that does it.
+    ///
+    /// A list of patches to turn on reads the old name as the new one. A list of
+    /// patches to leave off drops it: leaving off one of two that wrote the same
+    /// instruction never had an effect, and must not start to turn off the other.
+    public static let mergedPatches: [String: String] = [
+        "kernel-boot-amfi_execve": "kernel-boot-cred_label_update_execve",
+        "kernel-boot-bsd_init_auth": "kernel-boot-bsd_init_rootvp",
+        "kernel-boot-post_validation_unsigned": "kernel-boot-post_validation",
+    ]
+
+    /// Patches that are gone without a successor, since what they wrote was wrong.
+    public static let withdrawnPatches: Set<String> = [
+        // It removed `vnode_rele(coveredvp)`, so each unmount left a use count on
+        // the vnode below.
+        "kernel-boot-dounmount",
+        // Its branch was in another function. At its place it takes the syscall masks
+        // from a process and leaves them in the sandbox profile. Sandbox compares the
+        // two after each exec and panics when they differ.
+        "kernel-boot-syscallmask",
+    ]
+
+    /// The identifiers this bundle declares for ones a VM recorded as turned on
+    /// or written, in order, each once.
     public static func currentIdentifiers(_ identifiers: [String]) -> [String] {
         var seen = Set<String>()
         return identifiers
-            .map { renamedPatches[$0] ?? $0 }
+            .filter { !withdrawnPatches.contains($0) }
+            .map { renamedPatches[$0] ?? mergedPatches[$0] ?? $0 }
             .filter { seen.insert($0).inserted }
+    }
+
+    /// As ``currentIdentifiers(_:)``, for identifiers recorded as left off, not
+    /// needed or missed: a merged patch says nothing about the one that remains.
+    public static func currentExcludedIdentifiers(_ identifiers: [String]) -> [String] {
+        currentIdentifiers(identifiers.filter { mergedPatches[$0] == nil })
+    }
+
+    /// `preset` with the identifiers this bundle declares. A preset file a user
+    /// keeps can name a patch that was renamed, merged or withdrawn since.
+    public static func current(_ preset: VPhonePatchPreset) -> VPhonePatchPreset {
+        var preset = preset
+        switch preset.selection {
+        case .all: break
+        case let .allow(identifiers): preset.selection = .allow(Set(currentIdentifiers(identifiers.sorted())))
+        case let .block(identifiers): preset.selection = .block(Set(currentExcludedIdentifiers(identifiers.sorted())))
+        @unknown default: break
+        }
+        return preset
     }
 
     /// A narrow IOUserClient sandbox allowlist for the paravirtual devices, on a
@@ -259,7 +302,7 @@ public enum FirmwarePatchSetCatalog {
         freshly restored 26.4 guest does not survive. The HomePod-only top cap is off.
         """,
         patchSets: bundledReferences,
-        selection: .block([FirmwareGuestSystemPatchSet.visionOSMigrationProgress, FirmwareGuestSystemPatchSet.visionOSFramePacing, FirmwareGuestSystemPatchSet.bluetoothHCITransport, FirmwareGuestSystemPatchSet.visionOSEnvironments, FirmwareGuestSystemPatchSet.visionOSEnvironmentIPC, FirmwareGuestSystemPatchSet.visionOSSkipBuddy, FirmwareGuestSystemPatchSet.visionOSWakeboardSystemIPC, FirmwareGuestSystemPatchSet.visionOSHMDPresentableIPC, FirmwareGuestSystemPatchSet.visionOSHMDSystemSetterIPC, FirmwareGuestSystemPatchSet.visionOSHMDPropertiesIPC, FirmwareGuestSystemPatchSet.visionOSUXMIPC, FirmwareGuestSystemPatchSet.visionOSVirtualProduct, FirmwareGuestSystemPatchSet.visionOSLegacyUXM, FirmwareGuestSystemPatchSet.visionOSNonfatalServices, FirmwareGuestSystemPatchSet.ios16KeybaglessUI, FirmwareGuestSystemPatchSet.ios16Touchscreen, FirmwareGuestSystemPatchSet.ios16EphemeralStorage, FirmwareGuestSystemPatchSet.ios16Framebuffer, FirmwareGuestSystemPatchSet.ios16Surface, FirmwareGuestSystemPatchSet.ios16Desktop, FirmwareGuestSystemPatchSet.ios16Keybag, FirmwareGuestSystemPatchSet.ios16Migration, FirmwareGuestSystemPatchSet.ios16PortsLookup, FirmwareGuestSystemPatchSet.ios16MachPorts, FirmwareGuestSystemPatchSet.ios17Desktop, FirmwareGuestSystemPatchSet.homeViewEnvironmentService, FirmwareGuestSystemPatchSet.homeViewProfileLookup, FirmwareGuestSystemPatchSet.homeViewDisplayLookups, FirmwareGuestDisplayPatchSet.homeViewSwapEnd, FirmwareGuestSystemPatchSet.homeViewCampoDisplay, FirmwareGuestSystemPatchSet.homeViewNetwork, FirmwareGuestSystemPatchSet.homeViewWidgetFallback, FirmwareGuestSystemPatchSet.homeViewHomeGesture, FirmwareGuestSystemPatchSet.homeViewSetupBypass, FirmwareGuestSystemPatchSet.tvLegacySetup, FirmwareGuestSystemPatchSet.tvSetupDisplayLookup, FirmwareGuestSystemPatchSet.tvSetupFocus, FirmwareGuestSystemPatchSet.tvLocalActivation, FirmwareGuestSystemPatchSet.homePodTopCap, FirmwareGuestSystemPatchSet.homePodSetupBypass, FirmwareGuestSystemPatchSet.homePodAirPlayVM, FirmwareGuestSystemPatchSet.homePodAudioProduct, FirmwareGuestSystemPatchSet.homePodWelcome, FirmwareGuestSystemPatchSet.homePodSiriSpeech, FirmwareGuestSystemPatchSet.homePodOTAUserland, FirmwareGuestSystemPatchSet.homePodSoundGlow, FirmwareGuestSystemPatchSet.homePodCryptexStaging, FirmwareGuestSystemPatchSet.homePodCryptexClass, FirmwareGuestSystemPatchSet.homePodAdHocInstall, "llb-exp-nvram_scrub_bypass"]),
+        selection: .block([FirmwareGuestSystemPatchSet.visionOSMigrationProgress, FirmwareGuestSystemPatchSet.visionOSFramePacing, FirmwareGuestSystemPatchSet.bluetoothHCITransport, FirmwareGuestSystemPatchSet.visionOSEnvironments, FirmwareGuestSystemPatchSet.visionOSEnvironmentIPC, FirmwareGuestSystemPatchSet.visionOSSkipBuddy, FirmwareGuestSystemPatchSet.visionOSWakeboardSystemIPC, FirmwareGuestSystemPatchSet.visionOSHMDPresentableIPC, FirmwareGuestSystemPatchSet.visionOSHMDSystemSetterIPC, FirmwareGuestSystemPatchSet.visionOSHMDPropertiesIPC, FirmwareGuestSystemPatchSet.visionOSUXMIPC, FirmwareGuestSystemPatchSet.visionOSVirtualProduct, FirmwareGuestSystemPatchSet.visionOSLegacyUXM, FirmwareGuestSystemPatchSet.visionOSNonfatalServices, FirmwareGuestSystemPatchSet.ios16KeybaglessUI, FirmwareGuestSystemPatchSet.ios16Touchscreen, FirmwareGuestSystemPatchSet.ios16EphemeralStorage, FirmwareGuestSystemPatchSet.ios16Framebuffer, FirmwareGuestSystemPatchSet.ios16Surface, FirmwareGuestSystemPatchSet.ios16Desktop, FirmwareGuestSystemPatchSet.ios16Keybag, FirmwareGuestSystemPatchSet.ios16Migration, FirmwareGuestSystemPatchSet.ios16PortsLookup, FirmwareGuestSystemPatchSet.ios16MachPorts, FirmwareGuestSystemPatchSet.ios17Desktop, FirmwareGuestSystemPatchSet.homeViewEnvironmentService, FirmwareGuestSystemPatchSet.homeViewProfileLookup, FirmwareGuestSystemPatchSet.homeViewDisplayLookups, FirmwareGuestDisplayPatchSet.homeViewSwapEnd, FirmwareGuestSystemPatchSet.homeViewCampoDisplay, FirmwareGuestSystemPatchSet.homeViewNetwork, FirmwareGuestSystemPatchSet.homeViewWidgetFallback, FirmwareGuestSystemPatchSet.homeViewHomeGesture, FirmwareGuestSystemPatchSet.homeViewSetupBypass, FirmwareGuestSystemPatchSet.tvLegacySetup, FirmwareGuestSystemPatchSet.tvSetupDisplayLookup, FirmwareGuestSystemPatchSet.tvSetupFocus, FirmwareGuestSystemPatchSet.tvLocalActivation, FirmwareGuestSystemPatchSet.homePodTopCap, FirmwareGuestSystemPatchSet.homePodSetupBypass, FirmwareGuestSystemPatchSet.homePodAirPlayVM, FirmwareGuestSystemPatchSet.homePodAudioProduct, FirmwareGuestSystemPatchSet.homePodWelcome, FirmwareGuestSystemPatchSet.homePodSiriSpeech, FirmwareGuestSystemPatchSet.homePodOTAUserland, FirmwareGuestSystemPatchSet.homePodSoundGlow, FirmwareGuestSystemPatchSet.homePodCryptexStaging, FirmwareGuestSystemPatchSet.homePodCryptexClass, FirmwareGuestSystemPatchSet.homePodAdHocInstall, "llb-exp-nvram_scrub_bypass", "kernel-exp-frida_tss_clause_exception", "kernel-exp-frida_tss_clause_audit", "kernel-exp-frida_tss_clause_debug_flavors"]),
     )
 
     /// The iOS payloads, hooks and shared-cache patches an Apple TV guest has no
@@ -283,10 +326,7 @@ public enum FirmwarePatchSetCatalog {
         virtioBalloonPatch,
         FirmwareGuestSystemPatchSet.arm64eX1CacheBootstrap,
         FirmwareGuestSystemPatchSet.arm64eX1CacheRemaining,
-        FirmwareGuestSystemPatchSet.arm64eX1CIBarcode,
-        FirmwareGuestSystemPatchSet.arm64eX1HomePopAccessibility,
         "dyld-boot-iomfb_force_kern",
-        "dyld-boot-iomfb_swapend",
         "dyld-boot-lockdown_mode",
         "dyld-boot-lsd_embedded_reg",
         "dyld-boot-maxslide",
@@ -349,6 +389,7 @@ public enum FirmwarePatchSetCatalog {
         "system-virtualaudio-cfw-speaker_route_throws",
         "system-virtualaudio-cfw-volume_mode_precondition",
     ]).union(FirmwareGuestSystemPatchSet.arm64eX1OptionalImages.map(\.identifier))
+        .union(FirmwareGuestSystemPatchSet.arm64eX1PlugInFolders.map(\.identifier))
 
     /// The iOS 27 shared-cache patches a 27 userland needs on the 26.4 kernel,
     /// the display swap through the kernel among them. The Apple TV 4K keeps
@@ -388,13 +429,14 @@ public enum FirmwarePatchSetCatalog {
         patchSets: bundledReferences,
         selection: .block(
             manualOnlyPatches
-                .subtracting([FirmwareGuestSystemPatchSet.tvOTAUserland, FirmwareGuestSystemPatchSet.tvSetupDisplayLookup, FirmwareGuestSystemPatchSet.tvSetupFocus, FirmwareGuestSystemPatchSet.tvLocalActivation])
+                .subtracting([FirmwareGuestSystemPatchSet.tvOTAUserland, FirmwareGuestSystemPatchSet.tvSetupDisplayLookup, FirmwareGuestSystemPatchSet.tvSetupFocus, FirmwareGuestSystemPatchSet.tvLocalActivation, FirmwareGuestSystemPatchSet.homePodCryptexStaging, FirmwareGuestSystemPatchSet.homePodCryptexClass])
                 .union(tvOSBlockedPatches.subtracting(["system-extensions-boot-gpu_bundle"]).subtracting(tvOS27UserlandPatches)),
         ),
     )
 
     /// Only HomeView's HD-based restores need the tvOS OTA replacement.
-    /// Apple TV remote/focus/activation adapters are deliberately left off.
+    /// Apple TV remote/focus/activation adapters are deliberately left off, and
+    /// the swap is converted under HomeView's own identifier.
     public static let homeViewPreset = VPhonePatchPreset(
         identifier: VPhonePatchPreset.homeViewIdentifier,
         title: "HomeView",
@@ -403,7 +445,8 @@ public enum FirmwarePatchSetCatalog {
         selection: .block(
             manualOnlyPatches
                 .subtracting([FirmwareGuestSystemPatchSet.tvOTAUserland, FirmwareGuestSystemPatchSet.homeViewDisplayLookups, FirmwareGuestDisplayPatchSet.homeViewSwapEnd, FirmwareGuestSystemPatchSet.homeViewCampoDisplay, FirmwareGuestSystemPatchSet.homeViewNetwork, FirmwareGuestSystemPatchSet.homeViewWidgetFallback, FirmwareGuestSystemPatchSet.homeViewHomeGesture, FirmwareGuestSystemPatchSet.homeViewProfileLookup])
-                .union(tvOSBlockedPatches.subtracting(["system-extensions-boot-gpu_bundle"]).subtracting(tvOS27UserlandPatches)),
+                .union(tvOSBlockedPatches.subtracting(["system-extensions-boot-gpu_bundle"]).subtracting(tvOS27UserlandPatches))
+                .union([FirmwareGuestDisplayPatchSet.swapEnd]),
         ),
     )
 
@@ -549,7 +592,11 @@ public enum FirmwarePatchSetCatalog {
         ),
     )
 
-    /// Headless restore baseline. Native UI experiments remain separate choices.
+    /// Restore baseline with the desktop. Without the virtual display product and
+    /// the service lookups the guest never shows a frame, and without the
+    /// onboarding preference SurfBoard starts a setup assistant that a VM cannot
+    /// draw: it holds the Home gesture, refuses app launches and leaves the window
+    /// black.
     /// The headset jobs lose their panic-on-crash policy: polarisd exits at once
     /// on a VM ("Failed to register expert session") and would panic every
     /// freshly created guest at its first boot.
@@ -557,6 +604,11 @@ public enum FirmwarePatchSetCatalog {
         "system-vphoned-boot-install", "system-launchd_cache_loader-boot-unsecure_cache_gate",
         "system-seputil-boot-gigalocker_uuid", "system-gigalocker-boot-rename",
         "system-extensions-boot-gpu_bundle", FirmwareGuestSystemPatchSet.visionOSNonfatalServices,
+        FirmwareGuestSystemPatchSet.homePodCryptexStaging, FirmwareGuestSystemPatchSet.homePodCryptexClass,
+        FirmwareGuestSystemPatchSet.visionOSVirtualProduct, FirmwareGuestSystemPatchSet.visionOSUXMIPC,
+        FirmwareGuestSystemPatchSet.visionOSHMDPropertiesIPC, FirmwareGuestSystemPatchSet.visionOSHMDPresentableIPC,
+        FirmwareGuestSystemPatchSet.visionOSHMDSystemSetterIPC, FirmwareGuestSystemPatchSet.visionOSMigrationProgress,
+        FirmwareGuestSystemPatchSet.visionOSSkipBuddy, FirmwareGuestDisplayPatchSet.swapEnd,
     ]
 
     public static let visionOSDeviceTreePatches: Set<String> = [
@@ -569,7 +621,7 @@ public enum FirmwarePatchSetCatalog {
     public static let visionOSPreset = VPhonePatchPreset(
         identifier: VPhonePatchPreset.visionOSIdentifier,
         title: "visionOS (research)",
-        summary: "Experimental visionOS restore with its donor board identity, the PCC boot chain, paravirtual GPU and application management. Native UI adapters are independent opt-in experiments; physical headset hardware is not emulated.",
+        summary: "Experimental visionOS restore with its donor board identity, the PCC boot chain, paravirtual GPU, desktop and application management. Setup is skipped; physical headset hardware is not emulated.",
         patchSets: bundledReferences,
         selection: .block(
             manualOnlyPatches.subtracting(visionOSGuestPatches)

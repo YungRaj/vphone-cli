@@ -7,6 +7,81 @@ import Foundation
 /// that packs a `sockaddr_un`. Used for a VM's control socket, `vphone.sock`,
 /// both to talk to it and to tell a live VM from a stale socket file.
 public enum VPhoneUnixSocket {
+    /// A socket path identified by its device and inode at bind time, so cleanup
+    /// never unlinks a socket another instance later bound at the same path.
+    public struct BoundPath: Sendable {
+        let path: String
+        private let device: dev_t
+        private let inode: ino_t
+
+        public init?(_ path: String) {
+            var info = stat()
+            guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFSOCK else { return nil }
+            self.path = path
+            device = info.st_dev
+            inode = info.st_ino
+        }
+
+        private func matchesPath() -> Bool {
+            var info = stat()
+            return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK
+                && info.st_dev == device && info.st_ino == inode
+        }
+
+        /// Sets socket permissions without following symlinks and confirms the
+        /// path still names this bound socket. Returns `0` on success or a
+        /// POSIX errno if the entry was replaced or `lchmod` failed.
+        public func chmodIfUnchanged(_ mode: mode_t) -> Int32 {
+            guard matchesPath() else { return ENOENT }
+            guard lchmod(path, mode) == 0 else { return errno }
+            guard matchesPath() else { return ENOENT }
+            return 0
+        }
+
+        public func unlinkIfUnchanged() {
+            guard matchesPath() else { return }
+            _ = Darwin.unlink(path)
+        }
+    }
+
+    /// A managed child may exit before it can unlink its own socket.
+    public static func removeStale(at path: String) {
+        removeStale(at: path, otherUsersRunMachine: VPhoneGuestProcesses.otherUsersRunMachine)
+    }
+
+    static func removeStale(at path: String, otherUsersRunMachine: () -> Bool) {
+        guard let entry = BoundPath(path), !isLive(path, otherUsersRunMachine: otherUsersRunMachine) else { return }
+        entry.unlinkIfUnchanged()
+    }
+
+    /// Whether a VM serves the socket file at `path`. A `connect` that fails
+    /// with ECONNREFUSED or ENOENT says that none does: the file is what a VM
+    /// that exited leaves behind. EACCES says it while no other user runs a
+    /// machine: a VM started under sudo owns its sockets as root, so it
+    /// refuses this user while it runs, and the files answer the same once it
+    /// was killed. Any other failure counts as live.
+    static func isLive(
+        _ path: String,
+        otherUsersRunMachine: () -> Bool = VPhoneGuestProcesses.otherUsersRunMachine,
+    ) -> Bool {
+        switch connect(to: path) {
+        case let .success(fd):
+            close(fd)
+            return true
+        case .failure(.connect(EACCES)):
+            return otherUsersRunMachine()
+        case let .failure(.connect(failure)):
+            return failure != ECONNREFUSED && failure != ENOENT
+        case .failure(.pathTooLong), .failure(.socket):
+            // A socket that cannot be probed (a path too long for sun_path, or
+            // no descriptor to probe with) is there all the same, and calling
+            // it stale would let a clone or revert copy or replace the state
+            // files of a running guest, so it counts as live; removing a stale
+            // one by hand clears the refusal.
+            return true
+        }
+    }
+
     public enum ConnectError: Error, Equatable {
         /// The path does not fit `sun_path` with its terminating NUL.
         case pathTooLong

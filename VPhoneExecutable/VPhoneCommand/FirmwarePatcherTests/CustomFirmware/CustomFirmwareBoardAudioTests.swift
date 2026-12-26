@@ -295,7 +295,8 @@ struct HomePodAudioProductTests {
 @Suite("visionOS virtual display product")
 struct VisionOSVirtualProductTests {
     private typealias Node = FlatDeviceTreeNode
-    private let generic = Data(base64Encoded: "UT13EFwE1E/xcpFIvIZC6UYOjpc=")!
+    private let generic = CustomFirmwareVisionOSVirtualProduct.virtualMachineProductID
+    private let product = Data(repeating: 0x42, count: 20)
 
     private func tree(model: String = "RealityDevice14,1", token: Data? = nil, flags: UInt16 = 0) -> Data {
         Node("device-tree", [("model", Data((model + "\0").utf8)), ("compatible", Data("N301AP\0VPHONE600AP\0".utf8))], children: [
@@ -306,11 +307,11 @@ struct VisionOSVirtualProductTests {
 
     @Test func changesOnlyTheKnownVirtualTokenAndIsIdempotent() throws {
         let before = tree()
-        let (after, changes) = try CustomFirmwarePostRestoreDeviceTree.withVisionOSVirtualProduct(before)
-        #expect(after == tree(token: CustomFirmwarePostRestoreDeviceTree.visionOSVirtualProductID))
+        let (after, changes) = try CustomFirmwarePostRestoreDeviceTree.withVisionOSVirtualProduct(before, product: product)
+        #expect(after == tree(token: product))
         #expect(after.count == before.count)
         #expect(changes.map(\.property) == ["product/product-id"])
-        let (again, noChanges) = try CustomFirmwarePostRestoreDeviceTree.withVisionOSVirtualProduct(after)
+        let (again, noChanges) = try CustomFirmwarePostRestoreDeviceTree.withVisionOSVirtualProduct(after, product: product)
         #expect(again == after && noChanges.isEmpty)
     }
 
@@ -318,7 +319,12 @@ struct VisionOSVirtualProductTests {
         for bad in [tree(model: "iPhone17,3"), tree(model: "RealityDevice17,1"),
                     tree(token: Data(repeating: 0xa5, count: 20)), tree(token: Data([1])), tree(flags: 0x8000)] {
             #expect(throws: (any Error).self) {
-                try CustomFirmwarePostRestoreDeviceTree.withVisionOSVirtualProduct(bad)
+                try CustomFirmwarePostRestoreDeviceTree.withVisionOSVirtualProduct(bad, product: product)
+            }
+        }
+        for bad in [generic, Data(), Data([1])] {
+            #expect(throws: (any Error).self) {
+                try CustomFirmwarePostRestoreDeviceTree.withVisionOSVirtualProduct(tree(), product: bad)
             }
         }
     }
@@ -339,23 +345,25 @@ struct HomePodCryptexClassTests {
         ]).serialized
     }
 
-    @Test func `sets only native Cryptex identity and is idempotent`() throws {
-        let original = tree()
+    @Test(arguments: [("AudioAccessory5,1", UInt32(0xf4)), ("AppleTV14,1", 0xf4), ("AppleTV18,1", 0xf4), ("RealityDevice14,1", 0xf5)])
+    func `sets only native Cryptex identity and is idempotent`(model: String, native: UInt32) throws {
+        let original = tree(model: model)
         let (patched, changes, delta) = try CustomFirmwarePostRestoreDeviceTree.withHomePodCryptexClass(original)
-        #expect(patched == tree(value: Node.uint32(0xf4)))
+        #expect(patched == tree(model: model, value: Node.uint32(native)))
         #expect(patched.count == original.count && delta == 0)
         #expect(changes.map(\.property) == ["product/cryptex1-product-class"])
         let (again, noChanges, noDelta) = try CustomFirmwarePostRestoreDeviceTree.withHomePodCryptexClass(patched)
         #expect(again == patched && noChanges.isEmpty && noDelta == 0)
-        let missing = tree(value: nil)
+        let missing = tree(model: model, value: nil)
         let (added, addedChanges, addedDelta) = try CustomFirmwarePostRestoreDeviceTree.withHomePodCryptexClass(missing)
         #expect(added == patched && addedDelta == 40 && added.count == missing.count + 40)
         #expect(addedChanges.first?.before == "absent")
     }
 
     @Test func `rejects other families malformed and unexpected classes`() {
-        for malformed in [tree(model: "AppleTV14,1"), tree(value: Data([0xf2])),
-                          tree(value: Node.uint32(0xf3)), tree(flags: 0x8000)] {
+        for malformed in [tree(model: "AppleTV5,3"), tree(model: "iPhone17,3"), tree(value: Data([0xf2])),
+                          tree(value: Node.uint32(0xf3)), tree(value: Node.uint32(0xf5)),
+                          tree(model: "RealityDevice14,1", value: Node.uint32(0xf4)), tree(flags: 0x8000)] {
             #expect(throws: (any Error).self) {
                 try CustomFirmwarePostRestoreDeviceTree.withHomePodCryptexClass(malformed)
             }

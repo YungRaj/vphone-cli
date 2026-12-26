@@ -83,6 +83,54 @@ extension FirmwarePipeline {
         return (stashURL, true)
     }
 
+    // MARK: - Without a restore tree
+
+    /// Puts aside the guest's own kernelcache, which a watch or HomePod mix
+    /// takes kexts from: `cfw update-kernel` mixes again once the tree is gone.
+    func stashGuestDonors(for input: KernelCacheMixer.Input, mixer: KernelCacheMixer) throws {
+        for donor in try mixer.guestDonors(for: input) {
+            let file = input.restoreTree.appending(path: donor.kernel.file)
+            if hasPristineInput(for: file) {
+                _ = try pristineInput(for: file)
+            }
+        }
+    }
+
+    /// The folder of a VM's stash that holds `name` at its top, or nil. For
+    /// `cfw update-kernel`, which runs once the restore tree is gone, and may
+    /// run as root over the caller's folder: reached without a link anywhere on
+    /// the way.
+    public static func keptOriginals(
+        with name: String,
+        in machine: VPhoneConfinedDirectory,
+    ) -> VPhoneConfinedDirectory? {
+        guard (try? machine.isDirectory(originalsDirectoryName)) == true,
+              let originals = try? machine.directory(originalsDirectoryName)
+        else { return nil }
+        for tree in (try? originals.entries()) ?? [] {
+            guard (try? originals.isDirectory(tree)) == true,
+                  let directory = try? originals.directory(tree),
+                  (try? directory.isRegularFile(name)) == true
+            else { continue }
+            return directory
+        }
+        return nil
+    }
+
+    /// The research board kernelcache the VM's mix is built from, out of the
+    /// stash, or nil when it holds none.
+    public static func keptResearchBoardKernelcache(
+        in machine: VPhoneConfinedDirectory,
+        guest: VPhoneGuestDevice,
+    ) throws -> KernelCacheMixer.Input? {
+        guard let tree = keptOriginals(with: KernelCacheMixer.baseFileName, in: machine) else { return nil }
+        return try KernelCacheMixer.Input(
+            kernelcache: tree.readData(KernelCacheMixer.baseFileName),
+            guest: guest.family.rawValue,
+            restoreTree: URL(fileURLWithPath: tree.path, isDirectory: true),
+        )
+    }
+
     // MARK: - Writing
 
     /// Put the untouched image back at `fileURL`, and say whether that wrote anything.
@@ -123,20 +171,20 @@ extension FirmwarePipeline {
     /// original was kept, and is passed through untouched.
     func staleFirmwareError(component: String, underlying: any Error) -> any Error {
         guard let patcherError = underlying as? PatcherError,
-              case .patchSiteNotFound = patcherError
+              case let .patchSiteNotFound(site) = patcherError
         else { return underlying }
         return PatcherError.patchSiteNotFound(
             """
-            \(component): no patch site in a file this run had to take as unpatched.
+            \(site)
 
-            This VM was patched by a build that kept no copy of its original boot \
-            chain, so \(component) on disk is already patched and cannot be patched \
-            again. Nothing was changed.
+            \(component) was left as it was. This run had no copy of the original, so \
+            the file may already be patched. Early builds kept no copy, and what \
+            they patched cannot be patched again.
 
-            Delete the VM's *_Restore directory and run `vphone-cli fw prepare` again \
-            to lay down a clean boot chain. From then on every `fw patch` re-patches \
-            the originals kept in \(Self.originalsDirectoryName)/ and can be re-run \
-            as often as you like.
+            If such a build patched this VM, delete its *_Restore directory and run \
+            `vphone-cli fw prepare` again to lay down a clean boot chain. From then on \
+            every `fw patch` re-patches the originals kept in \
+            \(Self.originalsDirectoryName)/ and can be re-run as often as you like.
             """,
         )
     }

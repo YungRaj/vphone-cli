@@ -3,11 +3,12 @@ set -euo pipefail
 
 # Builds the guest-independent vphoned sources with LogicTests.swift for the
 # Mac and runs them: service profile lists and bookkeeping, the first-boot
-# settle verdict, the device name rule, the pointer scroll parameters, the
-# Irisin package a guest takes, the MobileGestalt answers vphoned adds, the
-# value settings.set writes, the guest login shell rule, the screenshot crop,
-# scale and encode, the verified-foreground outcomes. No guest
-# is needed.
+# settle verdict, the device name rule, how a foldable is held, the
+# pointer scroll parameters, the Irisin package a guest takes, the
+# MobileGestalt answers vphoned adds, the value settings.set writes, the guest
+# login shell rule, the screenshot crop, scale and encode, the
+# verified-foreground outcomes, the lookup of an app that is not installed, the
+# reason a failed text recognition gives. No guest is needed.
 
 daemon="${0:a:h:h}"
 temporary="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/vphone-logic-tests.XXXXXX")"
@@ -25,6 +26,7 @@ trap '/bin/rm -rf "$temporary"' EXIT
     "$daemon/Daemon/GuestServiceProfile.swift" \
     "$daemon/Daemon/GuestFirstBootSettle.swift" \
     "$daemon/Daemon/GuestDeviceNameRule.swift" \
+    "$daemon/Daemon/GuestFoldedDevice.swift" \
     "$daemon/Daemon/GuestPointerScroll.swift" \
     "$daemon/Daemon/GuestBootstrapProgram.swift" \
     "$daemon/Daemon/GuestProcessSpawnPolicy.swift" \
@@ -40,11 +42,20 @@ trap '/bin/rm -rf "$temporary"' EXIT
     "$daemon/Daemon/GuestMethodSpec.swift" \
     "$daemon/Daemon/GuestScreenshotSizing.swift" \
     "$daemon/Daemon/GuestPaging.swift" \
+    "$daemon/Daemon/GuestAPI+FilesApp.swift" \
     "$daemon/Daemon/GuestAPI+Foreground.swift" \
     "$daemon/Daemon/GuestElementRequest.swift" \
     "$daemon/Daemon/GuestAccessibilityRequest.swift" \
+    "$daemon/Daemon/GuestTextRecognition.swift" \
     "$daemon/Tests/LogicTests.swift" \
     -o "$temporary/logic-tests"
+
+# Objective-C stores an autoreleased error through `NSError **`. Taken through
+# an UnsafeMutablePointer, Swift releases it once too often.
+if /usr/bin/grep -rnE '(^|[^A-Za-z])UnsafeMutablePointer<NSError\?>' "$daemon/Daemon" --include='*.swift'; then
+    print -u2 "take an NSError out parameter as AutoreleasingUnsafeMutablePointer<NSError?>"
+    exit 1
+fi
 
 "$temporary/logic-tests"
 
@@ -71,3 +82,11 @@ for pair in "libraries:environmentLibraries" "selectedLibraries:environmentSelec
     [[ "$host_list" == "$daemon_list" ]] || { print "FAIL: host and vphoned $pair lists differ"; exit 1 }
 done
 print "environment library lists agree and include libvphonebthci.dylib"
+
+# The host writes the record that GuestTextRecognition reads.
+host_models="${daemon:h}/VPhoneExecutable/VPhoneCommand/FirmwarePatcher/CustomFirmware/CustomFirmwareTextRecognitionModels.swift"
+record="$(/usr/bin/sed -nE 's|.*static let journalPath = "([^"]+)".*|/\1|p' "$host_models")"
+/usr/bin/grep -qF "static let recordPath = \"$record\"" "$daemon/Daemon/GuestTextRecognition.swift" \
+    && /usr/bin/grep -qF 'root["LeftOut"] = journal.leftOut' "$host_models" \
+    || { print "FAIL: host and vphoned disagree about the text recognition record"; exit 1 }
+print "text recognition record agrees"

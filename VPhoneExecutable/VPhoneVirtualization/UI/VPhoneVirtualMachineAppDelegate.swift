@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import VPhoneCoreKit
+import VPhoneInterfaceKit
 
 class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
     var command: VPhoneBootCommand
@@ -25,6 +26,10 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
     var bluetoothIdentity: VPhoneBluetoothIdentity?
     var apiProxy: VPhoneAPIProxy?
     var portForwarder: VPhonePortForwarder?
+    /// Hands the latest network policy to the guest; a newer switch cancels it.
+    var networkPolicyTask: Task<Void, Never>?
+    /// Deferred guest network policy push queued while the VM was paused.
+    var hasPendingNetworkPolicy = false
     var sigintSource: DispatchSourceSignal?
     var sigtermSource: DispatchSourceSignal?
     var didAttemptAutoInstall = false
@@ -48,6 +53,8 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_: Notification) {
+        VPhoneFormWording.details = VPhoneLocalization.string("Details…")
+        VPhoneFormWording.copy = VPhoneLocalization.string("Copy")
         NSApp.setActivationPolicy(command.noGraphics ? .prohibited : .regular)
         let name = VPhoneDockName.name(forConfig: command.config)
         VPhoneDockName.set(name)
@@ -79,7 +86,7 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
                 // A quit is waiting on the question; this answers it.
                 self?.answerStopQuestion()
             } else {
-                NSApp.terminate(nil)
+                VPhoneAlert.terminateUnasked()
             }
         }
         source.activate()
@@ -91,7 +98,7 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
         let options = try command.resolveOptions()
 
         print("=== vphone-cli ===")
-        print("Disk    : \(options.diskURL.path)")
+        print("Disk    : \(options.disk)")
         print("NVRAM   : \(options.nvramURL.path)")
         print("Config  : \(options.configURL.path)")
         print("CPU     : \(options.cpuCount)")
@@ -101,7 +108,7 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
             print("Memory  : \(options.memorySize / 1024 / 1024) MB")
         }
         print(
-            "Screen: \(options.screenWidth)x\(options.screenHeight) @ \(options.screenPPI) PPI (scale \(options.screenScale)x)",
+            "Screen: \(options.screenWidth)x\(options.screenHeight) @ \(options.screenPPI) PPI (scale \(options.screenScale)x), \(options.screenRefreshRate) Hz",
         )
         if let kernelDebugPort = options.kernelDebugPort {
             print("Kernel debug stub : 127.0.0.1:\(kernelDebugPort)")
@@ -246,6 +253,7 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
                     .resolvingSymlinksInPath()
                     .path,
                 guestFamily: options.guestFamily,
+                guestDevice: options.guestDevice,
                 homePodGuest: options.isHomePodGuest,
                 usesTVOS: options.usesTVOS,
                 visionOSGuest: options.isVisionOSGuest,
@@ -310,10 +318,13 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
                 keySender: keySender,
                 control: control,
                 machine: options.configURL.deletingLastPathComponent(),
+                guest: VPhoneMenuGuest(
+                    family: options.guestFamily,
+                    isFoldable: options.isFoldableGuest,
+                    hasDeviceFrame: wc.supportsDeviceFrame,
+                ),
                 batteryController: batteryController,
-                supportsCamera: isMobileIOSOrIPadOS,
             )
-            mc.supportsExternalDisplay = isMobileIOSOrIPadOS
             mc.guestPanelsWindowController.displayWindow = wc.displayWindow
             mc.vm = vm
             if bluetoothIdentity != nil {
@@ -328,6 +339,16 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
             }
             mc.onFrameRateDisplayChange = { [weak wc] enabled in
                 wc?.setFrameRateDisplay(enabled)
+            }
+            mc.onDeviceFrameDisplayChange = { [weak wc] enabled in
+                wc?.setDeviceFrameDisplay(enabled)
+            }
+            mc.willClearInterceptionOnModeChange = { [weak self] mode in
+                self?.willClearInterception(switchingTo: mode) ?? false
+            }
+            mc.onNetworkModeChange = { [weak self] mode in
+                guard let self else { return }
+                _ = try await switchNetworkMode(to: mode)
             }
             mc.onUnlockAtStartupChange = { [config = command.config] enabled in
                 let manifest = try VPhoneVirtualMachineManifest.load(from: config)
@@ -347,8 +368,6 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
             }
             mc.captureView = wc.captureView
             mc.onMouseCaptureChange = { [weak wc] _ in wc?.refreshSubtitle() }
-            mc.showsTVControls = options.isTVGuest
-            mc.showsWatchControls = options.isWatchGuest
             mc.onSessionPressed = { [weak shellWC, weak control] in
                 guard let shellWC, let control else { return }
                 shellWC.showWindow(control: control)
@@ -534,9 +553,17 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
             screenWidth: options.screenWidth,
             screenHeight: options.screenHeight,
         ) {
-            vm.setControlSocketPath(socketPath)
+            vm.setControlSocket(server.boundSocket)
         }
         server.virtualMachine = vm
+        if !vm.isDFU {
+            server.onNetworkModeChange = { [weak self] mode in
+                guard let self else {
+                    throw VPhoneNetworkSwitchError("The VM is not running.")
+                }
+                return try await switchNetworkMode(to: mode)
+            }
+        }
         server.batteryController = batteryController
         server.onRequestImmediateExit = { [weak self] in
             self?.powerOff()
@@ -566,6 +593,10 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
         control?.isGuestPaused = vm.isPaused
         windowController?.isGuestPaused = vm.isPaused
         menuController?.updatePauseItem()
+        if !vm.isPaused, hasPendingNetworkPolicy, let control, let plan = vm.networkPlan {
+            hasPendingNetworkPolicy = false
+            applyGuestNetworkPolicy(plan, to: control)
+        }
     }
 
 }

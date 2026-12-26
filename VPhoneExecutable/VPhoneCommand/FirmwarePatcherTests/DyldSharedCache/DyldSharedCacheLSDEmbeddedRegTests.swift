@@ -162,16 +162,11 @@ private enum LSDRegFixture {
         throw CocoaError(.fileWriteUnknown)
     }
 
-    /// Discard clones, and the scratch root with them once the last one is
-    /// gone, so a test run leaves the filesystem as it found it.
+    /// Discard clones. Their shared folder stays: another test may be making a
+    /// clone in it at this moment.
     static func discard(_ clones: URL...) {
         for clone in clones {
             try? FileManager.default.removeItem(at: clone)
-        }
-        let remaining = (try? FileManager.default
-            .contentsOfDirectory(atPath: scratchRoot.path)) ?? []
-        if remaining.isEmpty {
-            try? FileManager.default.removeItem(at: scratchRoot)
         }
     }
 }
@@ -334,7 +329,7 @@ struct DyldSharedCacheLSDEmbeddedRegParityTests {
         )
         #expect(report.outcome == .patched)
         #expect(report.sitesWritten == FrozenReference.sitesWritten)
-        #expect(report.methodIsPresent)
+        #expect(report.guestOutcome == .applied)
         #expect(report.gate?.vma == FrozenReference.gateVMA)
 
         // Exactly the chunk the Python moved, and to exactly the same bytes.

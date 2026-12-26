@@ -293,12 +293,10 @@ private enum MISFixture {
             .appendingPathComponent(name)
     }
 
+    /// The shared folder stays: another test may be making its own in it at this
+    /// moment.
     static func discard(_ directory: URL) {
         try? FileManager.default.removeItem(at: directory)
-        let root = directory.deletingLastPathComponent()
-        if ((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []).isEmpty {
-            try? FileManager.default.removeItem(at: root)
-        }
     }
 
     /// The whole chunk file, for a byte-for-byte before/after comparison.
@@ -415,19 +413,15 @@ struct DyldSharedCacheMISTrustAuthPatchTests {
     }
 
     @Test
-    func `A cache whose libmis lacks the naming literal is left alone`() throws {
+    func `A libmis without the naming literal is refused and left alone`() throws {
         let directory = MISFixture.scratch("absent")
         defer { MISFixture.discard(directory) }
         try MISFixture.makeCache(at: directory, literal: nil)
         let before = try MISFixture.chunkBytes(in: directory)
 
-        let report = try DyldSharedCacheMISTrustAuthPatcher.patch(
-            chunksDirectory: directory,
-            log: nil,
-        )
-        #expect(report.outcome == .functionAbsent)
-        #expect(!report.functionIsPresent)
-        #expect(report.site == nil)
+        #expect(throws: PatcherError.self) {
+            try DyldSharedCacheMISTrustAuthPatcher.patch(chunksDirectory: directory, log: nil)
+        }
         #expect(try MISFixture.chunkBytes(in: directory) == before)
     }
 

@@ -409,3 +409,108 @@ The VPhone Debug build and bundle admission passed with Xcode 27.2.
 `make -C VPhoneGuestComponents test-camfix-session-reference` checks nil, live
 and deallocating sessions, plus release after weak-table insertion. CI runs it
 with the other guest-component tests.
+
+## Data-output timestamps on the host clock (2026-12-25)
+
+An app that writes its own movie takes video from `AVCaptureVideoDataOutput`
+and sound from `AVCaptureAudioDataOutput`, and compares the timestamps of the
+two. The microphone's samples carry the host time clock, as on a device.
+`libcamfix` stamped the video frames on a timeline that began at zero, so they
+were behind the sound by the guest's uptime at the first frame. A recorder that
+finishes only when the video has reached the last audio sample never finished:
+at the stop, the last video frame was at 57.21 s and the last audio sample at
+4197.86 s, and no finish callback came.
+
+`vcc_timing_init_host_clock` keeps the timestamps given to
+`vcc_timing_advance` instead of subtracting the first one. The frames
+`cfx_build_oriented_cmsb` hands to data-output delegates use it with a timing
+state of their own per camera. `cfx_build_cmsb` keeps the zero-based timeline:
+its timestamps are the Mac's epoch, not the guest's uptime.
+
+Validation on an iPhone Duo guest with iOS 27.2 and bundle 3.3.2, the host
+streaming a source: in a third-party recorder of this kind the finish callback
+came 21 ms and 51 ms after the stop in two recordings, without an error; a
+saved movie has 6.80 s of video and 6.65 s of sound and decodes completely.
+Camera.app's preview, photo and movie (72.69 s of video, 72.64 s of sound) still
+work. Not covered: Live Photo and iOS 26.
+
+`make -C VPhoneGuestComponents test-vcam-dataplane` checks that the first
+timestamp is the host clock's and that later ones follow it and only increase.
+
+## The clock check and the property overrides (2026-12-25)
+
+### The clock check
+
+`captureSession_buildGraphWithConfiguration` asks each camera pipeline whether it
+`requiresMasterClock`, collects the answers, and ends with `-12783` when one says
+yes while the session has no master clock. A virtual camera has no clock
+hardware. `libvcamcaptured.dylib` took the check out in two ways, and neither did
+what it was meant to:
+
+- it looked for `-[FigCaptureCameraSourcePipeline requiresMasterClock]` in
+  CMCapture's symbol table. The method is direct and the shared cache in the
+  guest has no name for it, so this step was skipped;
+- it rewrote every `mov w20, #-12783` and `mov w8, #-12783` in CMCapture to zero.
+  `-12783` is CMCapture's common "bad parameter". On each image below that is 15
+  words in 14 functions and 20 words in 17 functions, and one of the 35 is in the
+  graph function. Two functions the comment named,
+  `_cs_addObjectToStreamsAttributes` and `initWithCaptureStream:…`, have none of
+  them. The others lost the error they report to their callers.
+
+The hook now decodes CMCapture's `__text` for the check itself
+(`VPhoneGuestComponents/VCamCaptured/Graph/VCamGraphScan.c`): a loop that ORs the
+answer of a call into a register, then `tbz` on bit 0 of that register over a
+`mov w<n>, #-12783`, where the called function returns whether something it
+counted is not zero. The branch becomes an unconditional one to the same target.
+Exactly one site may fit; none or several leave CMCapture as it is, and
+`vcamcaptured.log` says `clock check: MISSING` with the reason. On success it has
+the unslid addresses of the branch and of the method.
+
+| CMCapture of | Branch | Before | After | `requiresMasterClock`, by the cache's symbols |
+| --- | --- | --- | --- | --- |
+| iPhone17,3 26.6.2 | `0x1ae978dac` | `tbz w21, #0` | `b` | yes |
+| iPhone17,3 27.2 | `0x1b05f9f18` | `tbz w21, #0` | `b` | yes |
+| iPhone Duo 27.2 | `0x1b0427168` | `tbz w21, #0` | `b` | yes |
+| iPhone Duo 27.3.1 | `0x1b0427144` | `tbz w21, #0` | `b` | yes |
+| iPad 27.3.1 | `0x1b0dcbee8` | `tbz w21, #0` | `b` | yes |
+
+`make -C VPhoneGuestComponents test-vcam-graph` runs the scan over synthetic code
+in that shape, over functions that return the same error elsewhere, and over
+truncated and ambiguous code. With files as arguments it reads a real `__text`.
+
+### The property overrides
+
+The synthetic device and stream have no hardware object, so CMCapture's own
+property methods would follow a null pointer. The hook overrides them.
+`-[BWFigCaptureStream _copyProperty:requireSupported:error:]` is a direct method
+on 26.6.2, 27.2 and 27.3.1: callers branch to it, a subclass cannot replace it,
+and the override had no effect. It is not needed there. Its only callers are the
+four public property methods (`copyProperty:error:`, `getProperty:error:` and
+their `IfSupported` forms), and each of those is overridden, so the direct method
+is not reached with a synthetic stream. On a release where it is an ordinary
+method the override stays.
+
+An override is now added only where the superclass has the method, with the types
+it has there. A name that is absent is logged as nothing to override. A method
+with other types is logged as MISSING, and the synthetic class is not made,
+because CMCapture would misread its answers. `getProperty:error:` and
+`getPropertyIfSupported:error:` return objects in CMCapture; the overrides
+returned an `int` and now return `nil`. The device also overrides
+`getPropertyIfSupported:error:`, which it had not. `make test-vcam-overrides`
+covers each case.
+
+### In a running guest
+
+iPhone17,3 with iOS 27.3.1 on cloudOS 27.2, the host streaming a test pattern to
+both sides:
+
+- `vcamcaptured.log`: `clock check: branch 0x1b0dcbee8 after requiresMasterClock
+  0x1b134fc00: always taken`;
+- Camera.app: preview, a photo with each side, the switch between the sides, and
+  a movie of 8.29 s (H.264, 30 fps) with 8.25 s of sound;
+- an app with `AVCaptureVideoDataOutput`: back, front and back again for 6 s
+  each, 180 or 181 frames at 30.0 fps, timestamps only increasing;
+- `cameracaptured` kept its process and left no crash report.
+
+These sessions never made the synthetic device or stream, so the overrides above
+are covered by their test alone. Not run in a guest: 26.6.2 and 27.2.

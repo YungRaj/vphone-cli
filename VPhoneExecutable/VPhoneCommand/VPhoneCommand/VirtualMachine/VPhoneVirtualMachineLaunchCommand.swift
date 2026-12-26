@@ -16,6 +16,11 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
     var apiListen: String?
     @Option(help: "Use a 921600-baud H4 controller on /dev/cu.* for this boot (requires --hardware-bluetooth in vm config)")
     var bluetoothSerial: String?
+    @Option(
+        name: .customLong("bluetooth-tcp"),
+        help: "Connect to an H4-over-TCP controller on host:port for this boot (plaintext; use loopback or a trusted tunnel; requires --hardware-bluetooth in vm config)",
+    )
+    var bluetoothTCP: String?
     @Option(help: "Kernel GDB debug stub port on host (omit for system-assigned; valid: 6000...65535)")
     var kernelDebugPort: Int?
     @Option(name: .shortAndLong, help: "Resource base override (default: inferred from the running binary path)")
@@ -26,10 +31,21 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
     var detach = false
     @Option(parsing: .unconditional, help: "With --detach: seconds to wait for vphoned (default 300)")
     var timeout: Int?
+    @Flag(name: .customLong("inherited-launch-lock"), help: .hidden)
+    var inheritedLaunchLock = false
 
     func validate() throws {
         if dfu, bluetoothSerial != nil {
             throw ValidationError("--bluetooth-serial is unavailable with --dfu.")
+        }
+        if dfu, bluetoothTCP != nil {
+            throw ValidationError("--bluetooth-tcp is unavailable with --dfu.")
+        }
+        if bluetoothSerial != nil, bluetoothTCP != nil {
+            throw ValidationError("--bluetooth-serial and --bluetooth-tcp cannot be used together.")
+        }
+        if let bluetoothTCP, VPhoneBluetoothTCPEndpoint.parse(bluetoothTCP) == nil {
+            throw ValidationError("`--bluetooth-tcp` requires host:port with a nonzero port, for example 127.0.0.1:6402.")
         }
         if dfu, apiListen != nil {
             throw ValidationError("`--api-listen` is unavailable with `--dfu`.")
@@ -49,7 +65,6 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
     private var timeoutSeconds: Int { timeout ?? 300 }
 
     func run() throws {
-        if detach { return try runDetached() }
         let v = VPhoneVerbosity(count: verboseCount)
         if name == nil {
             let scan = try lib.library.scan()
@@ -59,6 +74,25 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
         }
         let name = try VPhoneVirtualMachineSelection.resolveExisting(name, in: lib.library)
         let bundle = try lib.library.bundle(named: name)
+        if bundle.manifest.hasRemoteDisk {
+            try VPhoneBootCommand(config: bundle.configURL, dfu: dfu).requireDiskSupport(of: bundle)
+            // Before anything is written or a detached child is started.
+            try VPhoneHypervisorBootPlanner.stageFirmwareIfNeeded(for: bundle)
+        }
+        let launchLock: VPhoneMachineLaunchLock?
+        do {
+            launchLock = try VPhoneMachineLaunchLock(directory: bundle.url, inherited: inheritedLaunchLock)
+        } catch let error as POSIXError where error.code.rawValue == EWOULDBLOCK {
+            throw fail("VM '\(name)' is running or starting. Stop the VM, then try again.")
+        } catch let error as POSIXError where VPhoneMachineLaunchLock.isUnsupportedFilesystemError(error) {
+            fputs(
+                "warning: directory launch lock unavailable on this filesystem (\(error.localizedDescription)); falling back to activity checks\n",
+                stderr,
+            )
+            launchLock = nil
+        }
+        defer { launchLock?.release() }
+        if detach { return try runDetached(bundle, lock: launchLock) }
         try VPhoneMachineTemplates.requireBootable(bundleURL: bundle.url)
         if !dfu { VPhonePatchPresetStore.warnOnBluetoothMismatch(bundle) }
         defer {
@@ -95,6 +129,7 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
             headless: headless,
             apiListen: apiListen,
             bluetoothSerial: bluetoothSerial,
+            bluetoothTCP: bluetoothTCP,
             kernelDebugPort: kernelDebugPort,
         )
         if !dfu {
@@ -124,9 +159,8 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
 
     /// Re-runs this command as a detached child that logs to Launchpad's
     /// console log, then waits for vphoned to answer.
-    private func runDetached() throws {
-        let name = try VPhoneVirtualMachineSelection.resolveExisting(name, in: lib.library)
-        let bundle = try lib.library.bundle(named: name)
+    private func runDetached(_ bundle: VPhoneBundle, lock: VPhoneMachineLaunchLock?) throws {
+        let name = bundle.name
         let log = VPhoneMachineConsoleLog.url(
             libraryRoot: VPhoneMachineConsoleLog.canonical(lib.library.root),
             name: name,
@@ -139,14 +173,21 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
             throw fail("\(error)")
         }
 
-        var arguments = ["vm", "launch", name]
-        if let root = lib.libraryRoot { arguments += ["-l", root] }
+        // The stop hint may be pasted in another directory. Use the same
+        // absolute library path for the detached child and the hint.
+        let libraryArguments = lib.libraryRoot == nil ? [] : ["-l", lib.library.root.standardizedFileURL.path]
+        var arguments = ["vm", "launch"]
+        if !name.hasPrefix("-") { arguments.append(name) }
+        if lock != nil { arguments.append("--inherited-launch-lock") }
+        arguments += libraryArguments
         if headless { arguments.append("--headless") }
         if let apiListen { arguments += ["--api-listen", apiListen] }
         if let bluetoothSerial { arguments += ["--bluetooth-serial", bluetoothSerial] }
+        if let bluetoothTCP { arguments += ["--bluetooth-tcp", bluetoothTCP] }
         if let kernelDebugPort { arguments += ["--kernel-debug-port", String(kernelDebugPort)] }
         if let projectRoot { arguments += ["-p", projectRoot] }
         arguments += Array(repeating: "-v", count: verboseCount)
+        if name.hasPrefix("-") { arguments += ["--", name] }
 
         let pid: pid_t
         do {
@@ -159,11 +200,15 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
                 arguments: arguments,
                 logFile: log,
                 disclaim: false,
+                launchLock: lock,
             )
         } catch {
             let reason = (error as? VPhoneDetachedProcess.SpawnError)?.description ?? "\(error.localizedDescription) (\(log.path))"
             throw fail("could not start `\(name)`: \(reason)")
         }
+        // The detached child now owns the inherited descriptor; drop the
+        // parent's duplicate before waiting so stopping the child frees the lock.
+        lock?.release()
         print("pid \(pid)")
         print("log \(log.path)")
         fflush(stdout)
@@ -182,7 +227,9 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
             cancelled: { false },
             progress: { _ in },
         )
-        let stop = "stop it with `vphone-cli vm stop \(name)`"
+        let stopName = name.hasPrefix("-") ? ["--", name] : [name]
+        let stopArguments = ["vphone-cli", "vm", "stop"] + libraryArguments + stopName
+        let stop = "stop it with `\(stopArguments.map(Self.shellWord).joined(separator: " "))`"
         switch outcome {
         case let .answered(seconds):
             print("vphoned answered after \(seconds)s")
@@ -197,6 +244,12 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
         case .timedOut, .cancelled:
             throw fail("vphoned did not answer within \(timeoutSeconds)s; `\(name)` is still running (pid \(pid))\nlog: \(log.path)\n\(stop)")
         }
+    }
+
+    private static func shellWord(_ word: String) -> String {
+        let plain = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_./"))
+        if !word.isEmpty, word.unicodeScalars.allSatisfy(plain.contains) { return word }
+        return "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     /// The last 20 lines, from the final 64 KiB of the log.
@@ -224,20 +277,27 @@ struct VPhoneVirtualMachineStopCommand: ParsableCommand {
         service holding its disk. Any other process that has the disk open (Launchpad measuring \
         it, Spotlight, a backup tool) is named, never signalled. Once the machine has stopped, it waits about 3 seconds, \
         plus the time each lookup takes, for the machine's processes to exit and release its state \
-        files and control socket, so an immediate 'vm launch' is not refused; if such a process or \
-        the control socket is still there it exits 1 naming it.
+        files and control socket, and for the 'vm launch' that started it to release its launch lock, \
+        so an immediate 'vm launch' is not refused; if such a process, the control socket or the \
+        launch lock is still there it exits 1 naming it.
+
+        A VM with a remote disk writes back what its server has not confirmed before it exits, \
+        which can take as long as its NBD timeout. SIGKILL before that loses those writes, so \
+        for such a VM --timeout defaults to the NBD timeout plus 20 seconds, or plus 80 seconds when \
+        its disk has two addresses, of which a silent one is only noticed after a while.
         """,
     )
 
     @OptionGroup var lib: VPhoneLibraryOption
     @Argument(help: "VM name") var name: String?
-    @Option(name: .shortAndLong, help: "Seconds to wait for graceful shutdown before SIGKILL") var timeout: Int = 20
+    @Option(name: .shortAndLong, help: "Seconds to wait for graceful shutdown before SIGKILL (default 20, more with a remote disk)")
+    var timeout: Int?
 
     // The release wait after the stop, by SIGINT or SIGKILL: at most 30 sleeps
-    // of 0.1 s for the machine's processes to exit and release the state files
-    // and control socket, so about 3 s plus the time of up to 31 lookups, each
-    // a scan of the process table. Reaping completes well under a second; the
-    // rest is headroom.
+    // of 0.1 s for the machine's processes to exit and release the state files,
+    // control socket and launch lock, so about 3 s plus the time of up to 31
+    // lookups, each a scan of the process table. Reaping completes well under
+    // a second; the rest is headroom.
     private static let releaseWaitSleeps = 30
     private static let releaseWaitInterval: TimeInterval = 0.1
 
@@ -248,8 +308,12 @@ struct VPhoneVirtualMachineStopCommand: ParsableCommand {
         // it must be the bundle's own disk: a plain name inside the bundle and
         // a regular file, never a symbolic link to something shared like
         // /dev/null.
-        let disk = try bundle.manifest.resolve(path: bundle.manifest.diskImage, in: bundle.url)
-        guard try VPhoneVirtualMachineManifest.requireRegularFileIfPresent(at: disk) else {
+        // With a remote disk it is the disk's cache, which a machine that has
+        // not started yet lacks; its VM process is found by its --config.
+        let timeout = self.timeout ?? VPhoneRemoteDisk.stopTimeout(of: bundle.manifest)
+        let disk = try bundle.manifest.resolve(path: VPhoneBundleActivity.diskFileName(of: bundle), in: bundle.url)
+        let hasDiskFile = try VPhoneVirtualMachineManifest.requireRegularFileIfPresent(at: disk)
+        guard hasDiskFile || bundle.manifest.hasRemoteDisk else {
             print("\(name): not running")
             return
         }
@@ -258,7 +322,7 @@ struct VPhoneVirtualMachineStopCommand: ParsableCommand {
         // before each signal, so a PID reused by another program meanwhile is
         // not taken for the VM.
         func holders() -> (machine: [VPhoneProcessHolder], others: [VPhoneProcessHolder]) {
-            guard let r = try? VPhoneProcessRunner.runCapturing(
+            guard hasDiskFile, let r = try? VPhoneProcessRunner.runCapturing(
                 URL(fileURLWithPath: "/usr/sbin/lsof"),
                 ["-t", "--", disk.path],
             ) else { return ([], []) }
@@ -346,7 +410,8 @@ struct VPhoneVirtualMachineStopCommand: ParsableCommand {
         }
         // Report stopped only once the launch gate would let the machine start
         // again: no process that runs a machine holds the state files, no VM
-        // process of this config runs and the control socket is not live.
+        // process of this config runs, the control socket is not live and the
+        // launch lock is free.
         // The "others" above are reported, never waited for.
         let r = VPhoneBundleActivity.confirmStopped(
             bundle,

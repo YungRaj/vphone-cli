@@ -19,8 +19,8 @@ if mode != 1 {
 }
 
 guard vp_native_watch_proxy() == 0 else { exit(1) }
-// visionOS runs this agent through iPad compatibility: none of the iPhone
-// display, input, sensor or lock-screen startup applies there.
+// visionOS runs this agent through iPad compatibility: of the iPhone display,
+// input, sensor and lock-screen startup, only the touchscreen applies there.
 let iPhoneStartup = !GuestRuntimePlatform.isVisionOS
 if iPhoneStartup {
     // Fast local stat/unlink before binding so `/v1/health` reports a drop from
@@ -128,6 +128,7 @@ do {
     startupQueue.async {
         if iPhoneStartup {
             GuestLockScreenIdle.startOnStartup()
+            GuestAPI.enableOutdatedServicesOnStartup()
             GuestMobileGestaltCache.presentAlwaysOnDisplayOnStartup()
             GuestIconServicesCache.dropIfOlderThanGPUOnStartup()
             GuestCoreAnimationCompression.applyOnStartup()
@@ -138,7 +139,13 @@ do {
             vp_vcam_start()
             GuestHomePodDisplay.startOnStartup()
             _ = vp_hid_load()
+        }
+        // Before the iOS 16 lab's own registration: the first one wins.
+        if GuestRuntimePlatform.registersTouchscreen {
             vp_touchscreen_start()
+        }
+        if iPhoneStartup {
+            vp_keyboard_start()
             vp_ios16_touchscreen_start()
             vp_ios16_keybagless_ui_start()
             GuestScreenUnlock.startTapToWake()
@@ -146,7 +153,7 @@ do {
         GuestIrisinInstaller.refreshBootstrapOnStartup()
         if iPhoneStartup {
             GuestAPI.restoreUSBSerialOnStartup()
-            GuestStaticNames.shared.restoreOnStartup()
+            GuestStaticNames.restoreOnStartup()
             GuestLocationdWatchdog.shared.startOnStartup()
             GuestDeveloperModeSnapshot.shared.startOnStartup()
             GuestAPI.reinstallPersistedCryptexesOnStartup()

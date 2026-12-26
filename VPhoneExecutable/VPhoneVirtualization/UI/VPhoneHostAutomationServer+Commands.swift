@@ -29,7 +29,8 @@ extension VPhoneHostAutomationServer {
                 guard let view = windowedView else {
                     return Self.makeReply(ok: false, error: "hostkey needs a VM window; this launch is headless")
                 }
-                try await VPhoneHostKeyEvents.press(keys, in: view)
+                let hold = (json["hold"] as? Int).map { min(max($0, 0), 10000) } ?? 60
+                try await VPhoneHostKeyEvents.press(keys, hold: .milliseconds(hold), in: view)
 
             case "type":
                 guard let text = json["text"] as? String else {
@@ -94,7 +95,7 @@ extension VPhoneHostAutomationServer {
                 return Self.makeReply(ok: true, result: ["path": path, "local": destination.path, "size": size])
 
             case "network.conditioner":
-                guard let conditioner = virtualMachine?.networkConditioner else {
+                guard virtualMachine?.tunnelNetwork != nil, let conditioner = virtualMachine?.networkConditioner else {
                     return Self.makeReply(ok: false, error: "no active network device")
                 }
                 if let raw = json["settings"] {
@@ -108,13 +109,50 @@ extension VPhoneHostAutomationServer {
                 guard let virtualMachine else {
                     return Self.makeReply(ok: false, error: "the VM is not running")
                 }
-                if let link = json["link"] as? String {
-                    guard link == "up" || link == "down" else {
+                if json["link"] != nil, json["mode"] != nil {
+                    return Self.makeReply(ok: false, error: "mode cannot be combined with link")
+                }
+                if let rawLink = json["link"] {
+                    guard let link = rawLink as? String, link == "up" || link == "down" else {
                         return Self.makeReply(ok: false, error: "link must be up or down")
                     }
                     try virtualMachine.setNetworkLink(up: link == "up")
                 }
-                return Self.makeReply(ok: true, result: virtualMachine.networkStatus)
+                var proxyingDisabled = false
+                if let mode = json["mode"] {
+                    guard let text = mode as? String,
+                          ["nat", "tunnel", "none"].contains(text),
+                          let networkMode = VPhoneVirtualMachineManifest.NetworkConfig.NetworkMode(rawValue: text)
+                    else {
+                        return Self.makeReply(ok: false, error: "mode must be nat, tunnel or none")
+                    }
+                    guard let onNetworkModeChange else {
+                        return Self.makeReply(ok: false, error: "the network mode cannot be changed in DFU mode")
+                    }
+                    proxyingDisabled = try await onNetworkModeChange(networkMode).proxyingDisabled
+                }
+                var result = virtualMachine.networkStatus
+                if proxyingDisabled {
+                    result["proxying_disabled"] = true
+                }
+                return Self.makeReply(ok: true, result: result)
+
+            case "usbip":
+                guard let virtualMachine else {
+                    return Self.makeReply(ok: false, error: "the VM is not running")
+                }
+                let guestAnswers = control?.isConnected == true
+                switch json["state"] as? String {
+                case "on":
+                    try virtualMachine.startUSBIP(guestAnswers: guestAnswers)
+                case "off":
+                    await virtualMachine.stopUSBIP()
+                case nil where json["state"] == nil:
+                    break
+                default:
+                    return Self.makeReply(ok: false, error: "state must be on or off")
+                }
+                return Self.makeReply(ok: true, result: virtualMachine.usbIPStatus(guestAnswers: guestAnswers))
 
             case "balloon":
                 guard let virtualMachine else {

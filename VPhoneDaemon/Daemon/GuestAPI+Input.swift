@@ -13,7 +13,9 @@ extension GuestAPI {
         case .inputKey:
             return try pressKey(string(params, "name"))
         case .inputType:
-            return try typeText(string(params, "text"), delayMS: number(params, "delay_ms", default: 30))
+            var result = try typeText(string(params, "text"), delayMS: number(params, "delay_ms", default: 30))
+            result["stopped"] = nil // icli's addition, for callers that can stop it
+            return result
         case .inputPaste:
             return try pasteText(string(params, "text"))
         case .inputTap:
@@ -105,13 +107,15 @@ extension GuestAPI {
             return try waitForSemanticElement(selector(params), appear: m == .uiWait, timeout: timeout / 1000)
         case .uiOcr:
             try requireTextRecognition()
-            return try recognizeScreen(
-                languages: params["languages"] as? [String] ?? ["en-US"],
-                minConfidence: Float(number(params, "min_confidence", default: 0.3)),
-            )
+            return try GuestTextRecognition.explained {
+                try recognizeScreen(
+                    languages: params["languages"] as? [String] ?? ["en-US"],
+                    minConfidence: Float(number(params, "min_confidence", default: 0.3)),
+                )
+            }
         case .uiDescribe:
             try requireTextRecognition()
-            return try describeScreen()
+            return try describeForeground()
         case .uiElementActivate, .uiElementFocus, .uiElementSetValue, .uiElementAttributes:
             return try executeElement(m, params)
         }

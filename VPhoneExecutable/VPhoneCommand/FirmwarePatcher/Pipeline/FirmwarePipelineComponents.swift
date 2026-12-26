@@ -11,26 +11,6 @@ import VPhoneCoreKit
 import VPhonePatchKit
 
 extension FirmwarePipeline {
-    /// Extra arguments carried by the existing iBEC/LLB boot-args patches.
-    /// Preserve the iOS 16–18 Skywalk workaround. For the tested visionOS 26.4
-    /// userland/PCC 26.4 pairing, match XNU's native XR default for OOL port
-    /// arrays; its communications services send descriptors the PCC default
-    /// otherwise rejects. Other guest/version combinations keep their policy.
-    static func extraBootArguments(
-        for guest: VPhoneGuestDevice,
-        iOSBase: VPhoneVersion?,
-        cloudOS: VPhoneVersion?
-    ) -> String {
-        if let major = iOSBase?.major, [16, 17, 18].contains(major) {
-            return "if_attach_nx=0x3"
-        }
-        let testedVersion = VPhoneVersion(major: 26, minor: 4)
-        if guest.family == .vision, iOSBase == testedVersion, cloudOS == testedVersion {
-            return "ool_port_array_enforced=0"
-        }
-        return ""
-    }
-
     // MARK: - Component List Builder
 
     /// Build the ordered component list based on the variant.
@@ -136,9 +116,9 @@ extension FirmwarePipeline {
         // make a 26.x kernel behave the way a 27 kernel already does (DiskImages2 ABI
         // 9 vs 11, the 6 GiB shared region, ARM64E_X1 subtype admission, the deleted
         // container-manager upcall, the 0x588 IOMFB SwapEnd gates, sandbox ops[124],
-        // the fpfs trampoline's vphone600 struct offsets). On a 27 kernel they have
-        // nothing to match, so requiring them fails the run, and applying the half
-        // that still matches patches a kernel that was never wrong.
+        // the fpfs trampoline). On a 27 kernel they have nothing to match, so
+        // requiring them fails the run, and applying the half that still matches
+        // patches a kernel that was never wrong.
         //
         // The condition is the kernel's major, not an exact 26.4, so every cloudOS
         // this ever ran against keeps the behaviour it had when `applyIOS27` alone
@@ -169,8 +149,8 @@ extension FirmwarePipeline {
             fallback: baseIs18 || iOSBase?.major == 26,
         )
 
-        let extraBootArgs = Self.extraBootArguments(
-            for: guestDevice, iOSBase: iOSBase, cloudOS: cloudOSProductVersion
+        let extraBootArgs = VPhoneHypervisorBootPlanner.compatibilityBootArguments(
+            for: guestDevice, iOS: iOSBase?.description, cloudOS: cloudOSProductVersion?.description,
         )
 
         // 1. AVPBooter — Apple's ROM, in the VM root. Patched when the plan keeps
@@ -196,6 +176,10 @@ extension FirmwarePipeline {
                     return []
                 }(),
             ))
+        } else {
+            for patch in plan?.declarations ?? [] where patch.target == .firmware(.avpBooter) {
+                outcomes.notNeeded[patch.identifier] = "OpenAVB checks no image digest"
+            }
         }
 
         // 2. iBSS — JB and EXP variants run the base iBSS patcher, then the nonce-skip extension.
@@ -365,6 +349,7 @@ extension FirmwarePipeline {
             let mixer = try KernelCacheMixer(recipes: .locate(), verbose: verbose)
             let input = KernelCacheMixer.Input(kernelcache: shipped, guest: guestDevice.family.rawValue, restoreTree: restoreDir)
             let base = try mixer.base(for: input)
+            try stashGuestDonors(for: input, mixer: mixer)
             let record = PatchRecord(
                 patchID: kernelMixPatch,
                 component: "kernelcache",
@@ -526,6 +511,11 @@ extension FirmwarePipeline {
         let includeRestoreImage = includesSet(FirmwareRestoreImagePatchSet.identifier)
         let applyCryptexMerge = includeRestoreImage
             && isEnabled(FirmwareRestoreImagePatchSet.cryptexMerge, fallback: false)
+        if !applyCryptexMerge {
+            for step in CryptexFilesystemPatcher.steps {
+                outcomes.notNeeded[step.identifier] = "the selection restores the system image as shipped"
+            }
+        }
         components.append(ComponentDescriptor(
             name: "Filesystem",
             inRestoreDir: true,

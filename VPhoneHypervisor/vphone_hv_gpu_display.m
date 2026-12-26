@@ -135,6 +135,155 @@ int vphone_pg_save_png(vphone_pg_bridge_t *pg, const char *png_path) {
     }
 }
 
+vphone_pg_bridge_t *vphone_pg_retain(vphone_pg_bridge_t *pg) {
+    return pg ? (vphone_pg_bridge_t *)CFRetain((CFTypeRef)pg) : NULL;
+}
+
+void vphone_pg_release(vphone_pg_bridge_t *pg) {
+    if (pg) CFRelease((CFTypeRef)pg);
+}
+
+void vphone_pg_set_frame_callback(vphone_pg_bridge_t *pg, vphone_pg_frame_cb_t cb, void *ctx) {
+    VPhonePGBridgeObj *obj = pg_obj(pg);
+    if (!obj) return;
+    dispatch_queue_t q = nil;
+    pthread_mutex_lock(&obj->_frameLock);
+    obj->_frameCb = cb;
+    obj->_frameCbCtx = ctx;
+    if (!cb) q = obj->_displayQueue;
+    pthread_mutex_unlock(&obj->_frameLock);
+    if (!cb && q && dispatch_get_specific(k_vphone_pg_display_queue_key) != k_vphone_pg_display_queue_key) {
+        dispatch_sync(q, ^{});
+    }
+}
+
+static IOSurfaceRef create_export_iosurface(uint32_t w, uint32_t h) {
+    size_t bpr = ((size_t)w * 4U + 63U) & ~63ULL;
+    NSDictionary *props = @{
+        (id)kIOSurfaceWidth: @(w),
+        (id)kIOSurfaceHeight: @(h),
+        (id)kIOSurfaceBytesPerElement: @4,
+        (id)kIOSurfaceBytesPerRow: @(bpr),
+        (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA'),
+    };
+    return IOSurfaceCreate((__bridge CFDictionaryRef)props);
+}
+
+IOSurfaceRef vphone_pg_copy_iosurface(vphone_pg_bridge_t *pg) {
+    VPhonePGBridgeObj *obj = pg_obj(pg);
+    if (!obj || atomic_load_explicit(&obj->_destroyed, memory_order_acquire) || !obj->_pgDisplay) return NULL;
+    @autoreleasepool {
+        IOSurfaceRef outSurf = NULL;
+        id<MTLCommandBuffer> blitCb = nil;
+
+        pthread_mutex_lock(&obj->_frameLock);
+        if (atomic_load_explicit(&obj->_destroyed, memory_order_acquire) || !obj->_pgDisplay || !obj->_cmdQueue) {
+            pthread_mutex_unlock(&obj->_frameLock);
+            return NULL;
+        }
+        /* Headless zero-blit fast path: when no live CAMetalLayer is presenting and the display is
+         * dirty (or _frameTex has not been allocated yet), encode PGDisplay directly into the
+         * isolated export IOSurface in a single command buffer instead of rendering into _frameTex
+         * and doing a second full-frame GPU blit + wait. */
+        bool directEncode = (!obj->_metalLayer && (!obj->_frameTex || obj->_frameDirty));
+        id<MTLTexture> srcTex = nil;
+        uint32_t w = 0U, h = 0U;
+        if (directEncode) {
+            w = obj->_width ? obj->_width : 1488U;
+            h = obj->_height ? obj->_height : 2266U;
+        } else {
+            if (!obj->_frameTex || obj->_frameDirty) {
+                if ([obj renderCurrentFrameLocked]) obj->_frameDirty = false;
+            }
+            srcTex = obj->_frameTex;
+            w = obj->_texWidth;
+            h = obj->_texHeight;
+            if (!srcTex || w == 0U || h == 0U) {
+                pthread_mutex_unlock(&obj->_frameLock);
+                return NULL;
+            }
+        }
+        if (obj->_exportWidth != w || obj->_exportHeight != h) {
+            [obj releaseExportPoolLocked];
+            obj->_exportWidth = w;
+            obj->_exportHeight = h;
+        }
+
+        /* Select a pooled surface not held by any caller (retainCount == 1) and not in use by
+         * IOSurface consumers. Retain under _frameLock so concurrent callers cannot claim the same slot. */
+        for (int i = 0; i < 3; i++) {
+            if (!obj->_exportSurfaces[i]) {
+                IOSurfaceRef s = create_export_iosurface(w, h);
+                if (s) {
+                    obj->_exportSurfaces[i] = s;
+                    outSurf = (IOSurfaceRef)CFRetain(s);
+                    break;
+                }
+            } else if (CFGetRetainCount(obj->_exportSurfaces[i]) == 1 &&
+                       !IOSurfaceIsInUse(obj->_exportSurfaces[i])) {
+                outSurf = (IOSurfaceRef)CFRetain(obj->_exportSurfaces[i]);
+                break;
+            }
+        }
+        /* All 3 pooled slots busy: fall back to a one-shot IOSurface so an in-use frame is never overwritten. */
+        if (!outSurf) {
+            outSurf = create_export_iosurface(w, h);
+        }
+
+        if (outSurf) {
+            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                          width:w height:h mipmapped:NO];
+            td.usage = (directEncode ? obj->_pgDisplay.minimumTextureUsage : 0) |
+                       MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+            td.storageMode = MTLStorageModeShared;
+            id<MTLTexture> dstTex = [obj->_mtlDevice newTextureWithDescriptor:td iosurface:outSurf plane:0];
+            blitCb = dstTex ? [obj->_cmdQueue commandBuffer] : nil;
+            if (directEncode) {
+                if (blitCb && [obj->_pgDisplay encodeCurrentFrameToCommandBuffer:blitCb
+                                                                         texture:dstTex
+                                                                          region:MTLRegionMake2D(0, 0, w, h)]) {
+                    [blitCb commit];
+                } else {
+                    blitCb = nil;
+                    CFRelease(outSurf);
+                    outSurf = NULL;
+                }
+            } else {
+                /* Enqueue GPU blit on the same serial _cmdQueue after any pending _lastCmdBuf render;
+                 * do not clear _lastCmdBuf here so concurrent copy_cgimage() callers remain synchronized. */
+                id<MTLBlitCommandEncoder> blit = blitCb ? [blitCb blitCommandEncoder] : nil;
+                if (blit) {
+                    [blit copyFromTexture:srcTex
+                              sourceSlice:0
+                              sourceLevel:0
+                             sourceOrigin:MTLOriginMake(0, 0, 0)
+                               sourceSize:MTLSizeMake(w, h, 1)
+                                toTexture:dstTex
+                         destinationSlice:0
+                         destinationLevel:0
+                        destinationOrigin:MTLOriginMake(0, 0, 0)];
+                    [blit endEncoding];
+                    [blitCb commit];
+                } else {
+                    blitCb = nil;
+                    CFRelease(outSurf);
+                    outSurf = NULL;
+                }
+            }
+        }
+        pthread_mutex_unlock(&obj->_frameLock);
+
+        if (blitCb) {
+            [blitCb waitUntilCompleted];
+            if (blitCb.status == MTLCommandBufferStatusError) {
+                CFRelease(outSurf);
+                return NULL;
+            }
+        }
+        return outSurf;
+    }
+}
+
 void vphone_pg_get_stats(const vphone_pg_bridge_t *pg, uint64_t *gfx_r, uint64_t *gfx_w,
                          uint64_t *iosfc_r, uint64_t *iosfc_w, uint64_t *spi48, uint64_t *spi49) {
     VPhonePGBridgeObj *obj = pg_obj(pg);
@@ -147,10 +296,13 @@ void vphone_pg_get_stats(const vphone_pg_bridge_t *pg, uint64_t *gfx_r, uint64_t
 }
 
 void vphone_pg_extract_ui_state(vphone_pg_bridge_t *pg, void **out_metal_layer,
-                                void **out_mode_cb, bool *out_ui_visible) {
+                                void **out_mode_cb, bool *out_ui_visible,
+                                void **out_frame_cb, void **out_frame_cb_ctx) {
     if (out_metal_layer) *out_metal_layer = NULL;
     if (out_mode_cb) *out_mode_cb = NULL;
     if (out_ui_visible) *out_ui_visible = false;
+    if (out_frame_cb) *out_frame_cb = NULL;
+    if (out_frame_cb_ctx) *out_frame_cb_ctx = NULL;
     VPhonePGBridgeObj *obj = pg_obj(pg);
     if (!obj) return;
     @autoreleasepool {
@@ -158,12 +310,15 @@ void vphone_pg_extract_ui_state(vphone_pg_bridge_t *pg, void **out_metal_layer,
         if (out_metal_layer && obj->_metalLayer) *out_metal_layer = (void *)CFBridgingRetain(obj->_metalLayer);
         if (out_mode_cb && obj->_modeChangeBlock) *out_mode_cb = (void *)CFBridgingRetain(obj->_modeChangeBlock);
         if (out_ui_visible) *out_ui_visible = atomic_load_explicit(&obj->_uiVisible, memory_order_acquire);
+        if (out_frame_cb) *out_frame_cb = (void *)obj->_frameCb;
+        if (out_frame_cb_ctx) *out_frame_cb_ctx = obj->_frameCbCtx;
         pthread_mutex_unlock(&obj->_frameLock);
     }
 }
 
 void vphone_pg_apply_ui_state(vphone_pg_bridge_t *pg, void *metal_layer,
-                              void *mode_cb, bool ui_visible) {
+                              void *mode_cb, bool ui_visible,
+                              void *frame_cb, void *frame_cb_ctx) {
     @autoreleasepool {
         CAMetalLayer *ml = metal_layer ? CFBridgingRelease((CFTypeRef)metal_layer) : nil;
         void (^cb)(uint32_t, uint32_t) = mode_cb ? CFBridgingRelease((CFTypeRef)mode_cb) : nil;
@@ -172,6 +327,8 @@ void vphone_pg_apply_ui_state(vphone_pg_bridge_t *pg, void *metal_layer,
         pthread_mutex_lock(&obj->_frameLock);
         obj->_metalLayer = ml;
         obj->_modeChangeBlock = cb;
+        obj->_frameCb = (vphone_pg_frame_cb_t)frame_cb;
+        obj->_frameCbCtx = frame_cb_ctx;
         atomic_store_explicit(&obj->_uiVisible, ui_visible, memory_order_release);
         obj->_frameDirty = true;
         pthread_mutex_unlock(&obj->_frameLock);

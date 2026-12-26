@@ -53,6 +53,8 @@ enum LogicTests {
         settleVerdicts()
         dataMigrationRecord()
         deviceNameRule()
+        foldAngle()
+        foldedDeviceOrientation()
         pointerScroll()
         processSpawnPolicy()
         bootstrapProgramLookup()
@@ -76,8 +78,40 @@ enum LogicTests {
         do { try foregroundOutcomes() } catch { expect(false, "foreground outcomes threw \(error)") }
         elementRequests()
         accessibilityRequests()
+        do { try textRecognitionReason() } catch { expect(false, "text recognition reason threw \(error)") }
+        signalTargetValidation()
+        do { try filesAppRootLookup() } catch { expect(false, "files app root lookup threw \(error)") }
         print("\(checks) checks, \(failures) failures")
         exit(failures == 0 ? 0 : 1)
+    }
+
+    /// A failed text recognition names the reason the install recorded.
+    static func textRecognitionReason() throws {
+        let vision = "System text recognition is unavailable on this device: CRImageReaderError error 6."
+        func record(_ root: [String: Any]) throws -> Data {
+            try PropertyListSerialization.data(fromPropertyList: root, format: .xml, options: 0)
+        }
+        func message(_ record: Data?, _ error: IcliError) -> String? {
+            do {
+                try GuestTextRecognition.explained(record: record) { throw error }
+                return nil
+            } catch { return (error as? IcliError)?.message }
+        }
+        let leftOut = try record(["Files": [String](), "Directories": [String](), "LeftOut": "no way to a model"])
+        let reason = "Accurate text recognition is unavailable in this guest: no way to a model"
+        expectEqual(message(leftOut, .unavailable(vision)), reason)
+        // Another failure, and guests without a recorded reason, keep Vision's words.
+        expectEqual(message(leftOut, .failed("OCR screenshot failed")), "OCR screenshot failed")
+        for other in try [nil, Data("x".utf8), record(["Files": ["a"], "Directories": [String]()]), record(["LeftOut": ""])] {
+            expectEqual(message(other, .unavailable(vision)), vision)
+        }
+        expectEqual(try GuestTextRecognition.explained(record: leftOut) { 3 }, 3)
+
+        let failed: [String: Any] = ["error": "unavailable", "message": vision]
+        expectEqual(GuestTextRecognition.explained(payload: failed, record: leftOut)["message"] as? String, reason)
+        expectEqual(GuestTextRecognition.explained(payload: failed, record: nil)["message"] as? String, vision)
+        let recognized: [String: Any] = ["count": 0, "engine": "vision"]
+        expectEqual(NSDictionary(dictionary: GuestTextRecognition.explained(payload: recognized, record: leftOut)), NSDictionary(dictionary: recognized))
     }
 
     /// The completed-bootstrap record and its conversion from earlier JSON.
@@ -1135,6 +1169,12 @@ enum LogicTests {
                 target: labels, owned: v3, overrides: Dictionary(uniqueKeysWithValues: v3.map { ($0, true) }),
             )
             expectEqual(change.enable, ["com.apple.generativeexperiencesd"], "list version 3 guests get it back")
+            var record = GuestServiceProfile.Record(
+                profile: "trimmed", listVersion: 3, iosMajor: 27, groups: ["base"], allow: [], labels: v3, updated: Date(),
+            )
+            expectEqual(GuestServiceProfile.outdated(record), ["com.apple.generativeexperiencesd"], "and at the next start of vphoned")
+            record.labels = labels
+            expectEqual(GuestServiceProfile.outdated(record), [], "a current record has nothing to turn on")
         }
         expectEqual(trimmed?.labels, trimmed?.labels.sorted(), "labels sorted")
 
@@ -1453,6 +1493,66 @@ enum LogicTests {
         expect(migrator.hasSuffix(GuestFirstBootSettle.dataMigratorSuffix), "the path seen on 27.0")
     }
 
+    // MARK: - Folded Device
+
+    /// `vp_device_pose_get`'s reply.
+    private static func pose(hinge: Int, orientation: Int = 1, available: Bool = true) -> [String: Any] {
+        ["available": available, "orientation": orientation, "device_orientation": NSNumber(value: Int32(orientation)),
+         "hinge": NSNumber(value: Int32(hinge)), "tabletop": 0]
+    }
+
+    /// `vp_hinge_get`'s reply for a guest that was never folded or turned.
+    private static var neverFolded: [String: Any] {
+        ["angle": 0.0, "orientation": 0, "enabled": false, "provider_running": true]
+    }
+
+    /// Where a foldable guest's hinge rests, which its turns need to know.
+    static func foldAngle() {
+        for (state, angle, name) in [
+            (1, 0.0, "closed"), (3, 180, "open"), (4, 180, "open, ambiguous"), (2, 100, "a book"),
+            (0, nil, "no hinge state yet"), (5, nil, "an unknown hinge state"),
+        ] as [(Int, Double?, String)] {
+            expectEqual(GuestFoldedDevice.angle(hinge: neverFolded) { pose(hinge: state) }, angle, "never folded, \(name)")
+        }
+        expectEqual(GuestFoldedDevice.angle(hinge: neverFolded) { pose(hinge: 1, available: false) }, nil, "no pose to read")
+        // A stored angle is the one the last fold ended at. The pose does not follow SpringBoard's own folds, so it is not asked.
+        var asked = false
+        for angle in [0.0, 37, 100, 180] {
+            let stored: [String: Any] = ["angle": angle, "orientation": 1, "enabled": true]
+            expectEqual(GuestFoldedDevice.angle(hinge: stored) { asked = true; return pose(hinge: 3) }, angle, "stored angle")
+        }
+        expect(!asked, "the pose was read although an angle is stored")
+    }
+
+    /// The way a foldable guest is turned, which the window's next turn starts from.
+    static func foldedDeviceOrientation() {
+        for closed in [true, false] {
+            for degrees in [0, 90, 180, 270] {
+                let orientation = GuestFoldedDevice.orientation(forInterfaceDegrees: degrees, closed: closed)
+                expectEqual(orientation.flatMap { GuestFoldedDevice.interfaceDegrees(for: $0, closed: closed) }, degrees, "there and back")
+            }
+            for orientation: Int32 in [0, 5, 6] {
+                expectEqual(GuestFoldedDevice.interfaceDegrees(for: orientation, closed: closed), nil, "no side")
+            }
+            expectEqual(GuestFoldedDevice.orientation(forInterfaceDegrees: 45, closed: closed), nil, "no quarter turn")
+        }
+        expectEqual(GuestFoldedDevice.interfaceDegrees(for: 1, closed: true), 0, "upright and closed")
+        expectEqual(GuestFoldedDevice.interfaceDegrees(for: 1, closed: false), 90, "upright and open")
+        expectEqual(GuestFoldedDevice.orientation(pose: pose(hinge: 1, orientation: 4)), 4, "the way SpringBoard has it")
+        expectEqual(GuestFoldedDevice.orientation(pose: pose(hinge: 1, available: false)), nil, "no pose to read")
+        // What the hinge is given for a turn. It passes on only an orientation that is new to it.
+        func given(_ wanted: Int32, stored: Int32?, held: Int32?) -> [Int32] {
+            GuestFoldedDevice.orientations(turningTo: wanted, stored: stored, held: held)
+        }
+        expectEqual(given(4, stored: 0, held: 1), [4], "never turned")
+        expectEqual(given(4, stored: 1, held: 1), [4], "an ordinary turn")
+        expectEqual(given(4, stored: 4, held: 1), [1, 4], "shut down while turned, started upright")
+        expectEqual(given(1, stored: 3, held: 1), [1], "back upright after such a start")
+        expectEqual(given(4, stored: 4, held: 4), [4], "already turned")
+        expectEqual(given(4, stored: 4, held: 0), [4], "SpringBoard has no orientation")
+        expectEqual(given(4, stored: 4, held: nil), [4], "no pose to read")
+    }
+
     // MARK: - Device Name
 
     static func deviceNameRule() {
@@ -1749,6 +1849,67 @@ enum LogicTests {
         expectEqual(sources(nil, roothide, 15), ["deb https://roothide.github.io/procursus iphoneos-arm64e/1800 main", "https://apt.owngoal.dev"])
         expectEqual(sources([["source": "https://repo.example"]], roothide, 27), ["https://repo.example"], "a managed list with entries wins")
         expectEqual(sources(nil, nil, 27), [], "no list recommends nothing")
+
+        // Irisin 5.2.0's rootless list includes third-party tweak stores; initial
+        // package installation narrows packaged lists to bootstrap + OwnGoal repos.
+        let rootless: [[String: Any]] = [
+            ["source": "deb https://apt.procurs.us 1800 main", "maximumSystemVersion": 15],
+            ["source": "deb https://apt.procurs.us 1900 main", "minimumSystemVersion": 16, "maximumSystemVersion": 16],
+            ["source": "deb https://apt.procurs.us 2000 main", "minimumSystemVersion": 17, "maximumSystemVersion": 17],
+            ["source": "deb https://apt.procurs.us 3000 main", "minimumSystemVersion": 18],
+            ["source": "https://havoc.app"],
+            ["source": "https://repo.chariz.com"],
+            ["source": "deb http://apt.thebigboss.org/repofiles/cydia stable main"],
+            ["source": "https://ellekit.space"],
+            ["source": "https://apt.owngoal.dev"],
+        ]
+        let initial = GuestBootstrapPlatform.initialPackageSources
+        expectEqual(
+            initial([], rootless, 26),
+            ["deb https://apt.procurs.us 3000 main", "https://apt.owngoal.dev"],
+            "rootless initial install keeps Procursus and OwnGoal and drops third-party stores",
+        )
+        expectEqual(
+            initial(nil, rootless, 16),
+            ["deb https://apt.procurs.us 1900 main", "https://apt.owngoal.dev"],
+            "rootless initial install respects system version bounds",
+        )
+        expectEqual(
+            initial(nil, roothide, 27),
+            ["deb https://stripe.owngoal.dev 1900 main", "https://apt.owngoal.dev"],
+            "roothide initial install keeps Stripe and OwnGoal",
+        )
+        expectEqual(
+            initial(nil, roothide, 15),
+            ["deb https://roothide.github.io/procursus iphoneos-arm64e/1800 main", "https://apt.owngoal.dev"],
+            "roothide iOS 15 keeps roothide Procursus and OwnGoal",
+        )
+        expectEqual(
+            initial([["source": "https://repo.example"]], rootless, 27),
+            ["https://repo.example"],
+            "a non-empty managed list is honoured verbatim",
+        )
+        expectEqual(
+            initial([["source": "https://repo.example", "maximumSystemVersion": 15]], rootless, 27),
+            [],
+            "a managed list out of version bounds does not fall back to packaged",
+        )
+        expectEqual(initial(nil, nil, 27), [], "no list yields no initial sources")
+
+        let isMinimal = GuestBootstrapPlatform.isMinimalBootstrapSource
+        expect(isMinimal("  deb [arch=iphoneos-arm64 signed-by=/etc/apt/trusted.gpg.d/procursus.gpg] https://apt.procurs.us 3000 main  "), "deb source with options is accepted")
+        expect(isMinimal("deb\thttps://STRIPE.OWNGOAL.DEV\t1900\tmain"), "uppercase host and tab separators are accepted")
+        expect(isMinimal("https://APT.OWNGOAL.DEV/"), "trailing slash and uppercase host are accepted")
+        expect(!isMinimal("deb-src https://apt.procurs.us 3000 main"), "deb-src is not a binary package source")
+        expect(!isMinimal("http://apt.procurs.us"), "plain HTTP is excluded")
+        expect(!isMinimal("deb http://apt.thebigboss.org/repofiles/cydia stable main"), "BigBoss is excluded")
+        expect(!isMinimal("https://havoc.app"), "Havoc is excluded")
+        expect(!isMinimal("https://repo.chariz.com"), "Chariz is excluded")
+        expect(!isMinimal("https://ellekit.space"), "ElleKit is excluded")
+        expect(!isMinimal("https://evil.example/apt.owngoal.dev"), "host match must not inspect path")
+        expect(!isMinimal("https://apt.owngoal.dev.evil.example"), "host match must not match suffix")
+        expect(!isMinimal("deb [arch=iphoneos-arm64 https://apt.procurs.us 3000 main"), "unclosed option bracket is rejected")
+        expect(!isMinimal(""), "empty source is rejected")
     }
 
     // MARK: Method dispatch
@@ -2206,7 +2367,7 @@ enum LogicTests {
     }
 
     /// Every outcome of the verified-foreground check, through the shared IcliKit stub.
-    /// `runningApps()` never lists SpringBoard; its pid comes from the process list.
+    /// `GuestAppLookup.running()` never lists SpringBoard; its pid comes from the process list.
     static func foregroundOutcomes() throws {
         let board = "com.apple.springboard"
         let boardExecutable = "/System/Library/CoreServices/SpringBoard.app/SpringBoard"
@@ -2254,7 +2415,7 @@ enum LogicTests {
         setForeground(unverifiedBoard)
         SemanticInputWitness.processes = nil
         do { _ = try GuestAPI.verifiedForeground(); expect(false, "foreground accepted: process list threw") } catch {}
-        // SpringBoard is never read from runningApps().
+        // SpringBoard is never read from the running apps.
         setForeground(unverifiedBoard)
         SemanticInputWitness.processes = []
         SemanticInputWitness.apps.append(["bundle_id": board, "pid": 99])
@@ -2294,5 +2455,97 @@ enum LogicTests {
         let range = call(["x": 1, "y": 2, "observe": true, "observe_delay_ms": 5001])
         expectEqual(range.error["code"] as? String ?? "", "invalid_param", "observe_delay_ms 5001 is invalid_param")
         expectEqual(range.error["message"] as? String ?? "", "observe_delay_ms must be an integer from 0 to 5000")
+    }
+
+    static func signalTargetValidation() {
+        let own: pid_t = 500
+        let invalid: [Any?] = [
+            nil, -1, 0, 1, Int(own),
+            Int(Int32.max) + 1, 4_294_967_297, Int.max, Int.min,
+            1e20, Double.nan, Double.infinity, 4242.5,
+            true, false, "4242",
+        ]
+        for candidate in invalid {
+            do {
+                _ = try GuestPaging.signalTarget(candidate, selfPID: own)
+                expect(false, "accepted unsafe pid \(String(describing: candidate))")
+            } catch let error as GuestAPIError {
+                expectEqual(error.code, "invalid_param", "pid \(String(describing: candidate)) error code")
+            } catch {
+                expect(false, "unexpected error for pid \(String(describing: candidate)): \(error)")
+            }
+        }
+        do {
+            expectEqual(try GuestPaging.signalTarget(2, selfPID: own), 2)
+            expectEqual(try GuestPaging.signalTarget(Int(Int32.max), selfPID: own), Int32.max)
+            expectEqual(try GuestPaging.signalTarget(NSNumber(value: 1234), selfPID: own), 1234)
+        } catch {
+            expect(false, "rejected valid pid: \(error)")
+        }
+    }
+
+    static func filesAppRootLookup() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("vphone-files-app-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+
+        func expectCode(_ path: String, code: String, contains fragment: String, line: Int = #line) {
+            do {
+                _ = try GuestAPI.filesAppRoot(in: path)
+                expect(false, "expected error \(code) for \(path)", line: line)
+            } catch let error as GuestAPIError {
+                expectEqual(error.code, code, "error code for \(path)", line: line)
+                expect(error.description.contains(fragment), "expected '\(fragment)' in '\(error.description)'", line: line)
+            } catch {
+                expect(false, "unexpected error for \(path): \(error)", line: line)
+            }
+        }
+
+        // Missing or empty AppGroup directory reports not_found.
+        expectCode(root.appendingPathComponent("missing").path, code: "not_found", contains: "Files app storage not found")
+        let empty = root.appendingPathComponent("empty")
+        try fm.createDirectory(at: empty, withIntermediateDirectories: true)
+        expectCode(empty.path, code: "not_found", contains: "Files app storage not found")
+
+        // Stray non-directory entry (ENOTDIR) and unrelated container still report not_found.
+        try Data("x".utf8).write(to: empty.appendingPathComponent(".DS_Store"))
+        let other = empty.appendingPathComponent("UUID-OTHER")
+        try fm.createDirectory(at: other, withIntermediateDirectories: true)
+        let otherPlist = try PropertyListSerialization.data(
+            fromPropertyList: ["MCMMetadataIdentifier": "group.com.example.other"], format: .binary, options: 0,
+        )
+        try otherPlist.write(to: other.appendingPathComponent(GuestAPI.containerMetadataFilename))
+        expectCode(empty.path, code: "not_found", contains: "Files app storage not found")
+
+        // Unreadable metadata plist or directory reports permission (not not_found).
+        if geteuid() != 0 {
+            let denied = root.appendingPathComponent("denied")
+            let container = denied.appendingPathComponent("UUID-DENIED")
+            try fm.createDirectory(at: container, withIntermediateDirectories: true)
+            let meta = container.appendingPathComponent(GuestAPI.containerMetadataFilename)
+            try otherPlist.write(to: meta)
+            expectEqual(chmod(meta.path, 0), 0)
+            defer { _ = chmod(meta.path, 0o644) }
+            expectCode(denied.path, code: "permission", contains: "MobileContainerManager")
+
+            let deniedDir = root.appendingPathComponent("denied-dir")
+            try fm.createDirectory(at: deniedDir, withIntermediateDirectories: true)
+            expectEqual(chmod(deniedDir.path, 0), 0)
+            defer { _ = chmod(deniedDir.path, 0o755) }
+            expectCode(deniedDir.path, code: "permission", contains: "MobileContainerManager")
+        }
+
+        // Valid LocalStorage container resolves to File Provider Storage.
+        let target = empty.appendingPathComponent("UUID-FILES")
+        try fm.createDirectory(at: target, withIntermediateDirectories: true)
+        let filesPlist = try PropertyListSerialization.data(
+            fromPropertyList: ["MCMMetadataIdentifier": GuestAPI.filesAppGroup], format: .binary, options: 0,
+        )
+        try filesPlist.write(to: target.appendingPathComponent(GuestAPI.containerMetadataFilename))
+        expectEqual(
+            try GuestAPI.filesAppRoot(in: empty.path),
+            target.appendingPathComponent("File Provider Storage").path,
+        )
     }
 }

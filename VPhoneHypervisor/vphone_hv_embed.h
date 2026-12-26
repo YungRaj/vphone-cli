@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <CoreGraphics/CGImage.h>
+#include <IOSurface/IOSurfaceRef.h>
+#include <mach/port.h>
 
 #include "vphone_hv_blkio_options.h"
 
@@ -57,6 +59,7 @@ typedef struct vphone_hv_config {
 
     /* Tier-4 additive options (zero-initialized defaults preserve full ABI/source compatibility) */
     bool disable_balloon;     /* Omit VirtIO-balloon (tvOS, HomePod, HomeView, watchOS, visionOS) */
+    bool disable_keyboard;    /* Omit the VirtIO keyboard; a guest with a keyboard hides its on-screen one */
     bool dfu_mode;            /* Boot OpenAVB ROM in DFU mode with dynamic iBEC -> SPTM handoff */
     const char *usb_sock;     /* Optional AF_UNIX socket path for VirtualUSB DFU/Recovery RPC */
     const char *usbmuxd_sock; /* Optional AF_UNIX socket path for user-space usbmuxd bridge */
@@ -67,6 +70,31 @@ typedef struct vphone_hv_config {
     const char *virtio_fs_path; /* Optional host directory exported read-only via VirtIO-fs + BAR2 DAX */
     vphone_blkio_options_t disk_io; /* Remote disk tuning, trace and latency injection */
     bool ac_power_only;         /* Present AvpPowerSourceDevice as AC-only (BatteryInstalled = false) */
+
+    /* Optional host-managed guest DRAM backing (0 / NULL = default internal Mach memory entry).
+     * - external_ram_entry != MACH_PORT_NULL: session_create retains a send right (+1) and
+     *   session_destroy releases it. Passing a MAP_MEM_NAMED_CREATE | MAP_MEM_LEDGER_TAGGED
+     *   entry keeps 1x phys_footprint across Stage-2, VirtIO, and --sep-worker. If
+     *   external_ram_ptr is also set, AP/hv_vm_map uses external_ram_ptr directly while VirtIO
+     *   and --sep-worker map from external_ram_entry; otherwise vphone-hv maps external_ram_entry.
+     * - external_ram_ptr != NULL with external_ram_entry == MACH_PORT_NULL: must be 16 KiB-aligned
+     *   and >= memory_bytes; wrapped via MAP_MEM_VM_SHARE (note: XNU counts untagged
+     *   MAP_MEM_VM_SHARE regions once per mapping in phys_footprint). Caller owns lifetime until
+     *   vphone_hv_session_destroy() returns.
+     * - external_ram_prepopulated: when true on snapshot restore, skip pread of ram.base into
+     *   external DRAM even if ram.base is present in snapshot_load_dir (preserves CoW pages). */
+    void       *external_ram_ptr;
+    uint64_t    external_ram_size;
+    mach_port_t external_ram_entry;
+    bool        external_ram_prepopulated;
+    /* When true, the embedder snapshots/clones the disk volume externally. If disk_io.cache_path
+     * is set, forked or rolled-back volumes must not share the same (cache_path, volume_epoch)
+     * pair. Warm snapshot save still flushes VirtIO-blk / NBD (VPHONE_BLKIO_FLUSH), NVRAM,
+     * SEPStorage, PCI, PG, and AP state, records the export size in ap.bin, and skips local
+     * disk.img clonefile/staging. */
+    bool     external_disk_snapshot;
+    uint32_t screen_refresh_hz; /* Rate of the display mode, which the guest draws at (0 = 60) */
+    const char *shader_cache_path; /* Optional host cache directory for ParavirtualizedGraphics (NULL = disabled) */
 } vphone_hv_config_t;
 
 /* Lifecycle */
@@ -81,14 +109,32 @@ int                  vphone_hv_session_pause(vphone_hv_session_t *s);
 int                  vphone_hv_session_resume(vphone_hv_session_t *s);
 bool                 vphone_hv_session_is_paused(vphone_hv_session_t *s);
 int                  vphone_hv_session_snapshot_save(vphone_hv_session_t *s, const char *snap_dir, bool overwrite, bool keep_paused_for_exit, char *err_buf, size_t err_cap);
+/* Extended warm snapshot save: when skip_ram_dump is true, writes platform state without ram.base
+ * so an external_ram_ptr embedder can snapshot or COW-clone guest RAM directly. */
+int                  vphone_hv_session_snapshot_save_ex(vphone_hv_session_t *s, const char *snap_dir, bool overwrite, bool keep_paused_for_exit, bool skip_ram_dump, char *err_buf, size_t err_cap);
+/* Callback invoked while AP vCPUs, SEP, PCI VirtIO workers, and USB are all quiesced so an
+ * external_ram_ptr / external_ram_entry embedder can export or diff guest RAM without concurrent
+ * DMA. Always sets VPHONE_SNAP_FLAG_EXTERNAL_RAM in ap.bin (so vphone-hv skips reading ram.base
+ * on restore). Artifacts staged in staging_dir for atomic publish alongside ap.bin must be
+ * regular files named "ram.<ext>" (other than ram.base, e.g. ram.diff / ram.zst / ram.meta) so
+ * subsequent overwrite=true saves recognize the snapshot directory. ram_cb must be non-NULL;
+ * returning non-zero aborts the snapshot save cleanly without touching snap_dir. */
+typedef int (*vphone_hv_snap_ram_cb)(const void *ram_ptr, uint64_t ram_size, const char *staging_dir, void *ctx);
+int                  vphone_hv_session_snapshot_save_with_ram_cb(vphone_hv_session_t *s, const char *snap_dir, bool overwrite, bool keep_paused_for_exit, vphone_hv_snap_ram_cb ram_cb, void *ram_cb_ctx, char *err_buf, size_t err_cap);
 
 /* errno of the last session whose remote disk could not write everything back, or 0. Valid after
  * vphone_hv_session_destroy; a value means writes the guest saw succeed are missing on the server. */
 int                  vphone_hv_last_disk_error(void);
 
 /* Network link */
+/* Offers the guest's USB device to one USB/IP client on this Mac; see vphone_usb_export_start(). */
+bool                 vphone_hv_session_usb_ip_start(vphone_hv_session_t *s, char *err_buf, size_t err_cap);
+void                 vphone_hv_session_usb_ip_stop(vphone_hv_session_t *s);
+void                 vphone_hv_session_usb_ip_status(vphone_hv_session_t *s, bool *out_ready, bool *out_listening,
+                                                     bool *out_attached, uint16_t *out_port);
 int                  vphone_hv_session_set_net_link(vphone_hv_session_t *s, bool up);
 bool                 vphone_hv_session_get_net_link(vphone_hv_session_t *s);
+int                  vphone_hv_session_set_net_fd(vphone_hv_session_t *s, int fd);
 
 /* Synthetic battery / power source (AvpPowerSourceDevice 0x106b:0x1a07) */
 void                 vphone_hv_session_set_battery(
@@ -114,6 +160,11 @@ int                  vphone_hv_session_balloon_configure(
 
 /* Kernel GDB debug stub & direct physical RAM access (Full-SIP memory/process dump) */
 int                  vphone_hv_session_get_gdb_port(vphone_hv_session_t *s);
+/* A debug stub on a free loopback port, for a session started without one. NULL unless the guest is
+ * paused; close it before resuming, or a client still attached keeps the vCPUs halted. */
+typedef struct vphone_gdb vphone_hv_debug_stub_t;
+vphone_hv_debug_stub_t *vphone_hv_session_open_debug_stub(vphone_hv_session_t *s, int *out_port);
+void                 vphone_hv_debug_stub_close(vphone_hv_debug_stub_t *stub);
 bool                 vphone_hv_session_get_ram_view(
                          vphone_hv_session_t *s,
                          uint64_t *out_dram_base,
@@ -125,10 +176,25 @@ void                 vphone_hv_session_set_metal_layer(vphone_hv_session_t *s, v
 void                 vphone_hv_session_set_ui_visible(vphone_hv_session_t *s, bool visible);
 void                 vphone_hv_session_present_existing_frame(vphone_hv_session_t *s);
 CGImageRef           vphone_hv_session_copy_cgimage(vphone_hv_session_t *s);
+/* Renders the current frame if dirty, GPU-blits it into an isolated 64-byte row-aligned BGRA IOSurface,
+ * waits for GPU completion, and returns a +1 retained IOSurfaceRef (caller calls CFRelease), or NULL. */
+IOSurfaceRef         vphone_hv_session_copy_iosurface(vphone_hv_session_t *s);
+/* Optional event-driven frame notification fired synchronously on PGDisplay's internal serial
+ * queue (com.vphone.pg.display) outside internal display locks. Allows headless embedders to
+ * wake a consumer thread and pull frames via copy_iosurface() only when a new frame arrives.
+ * Callers must not invoke vphone_hv_session_destroy() from inside cb (which would deadlock on
+ * the display queue) and should avoid blocking cb for long periods. Passing cb == NULL
+ * unregisters the callback and drains any in-flight invocation before returning (unless called
+ * from inside cb itself), making subsequent teardown of ctx safe. Preserved across live warm
+ * snapshot saves. */
+typedef void (*vphone_hv_frame_cb)(uint64_t frame_count, uint32_t width, uint32_t height, void *ctx);
+void                 vphone_hv_session_set_frame_callback(vphone_hv_session_t *s, vphone_hv_frame_cb cb, void *ctx);
 void                 vphone_hv_session_get_display_size(vphone_hv_session_t *s, uint32_t *out_w, uint32_t *out_h);
 uint64_t             vphone_hv_session_get_frame_count(vphone_hv_session_t *s);
 void                 vphone_hv_session_send_touch(vphone_hv_session_t *s, uint16_t abs_x, uint16_t abs_y, bool down);
 void                 vphone_hv_session_send_key(vphone_hv_session_t *s, uint16_t evdev_code, bool down);
+/* Drives a PL061 GPIO button pin (0..7); ignored while a warm snapshot save has input blocked. */
+void                 vphone_hv_session_send_button(vphone_hv_session_t *s, uint32_t pin, bool down);
 
 /* Pre-AppKit entry hooks for vphone-hv binary:
  * - --sep-worker ... -> vphone_hv_sep_worker_main(argc, argv)

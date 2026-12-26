@@ -27,9 +27,11 @@ public enum FirmwarePatchDelivery: String, Sendable, Hashable, CaseIterable, Cod
     /// re-patches it from the VM's FirmwareOriginals and swaps its IM4P into
     /// Preboot under the signed manifest, with no restore and no erase.
     case updateKernel = "update-kernel"
-    /// iBSS and iBEC are used only while restoring, LLB lives in NOR, and TXM
-    /// and DeviceTree are personalized into Preboot by the restore, which
-    /// erases. Nothing else writes them.
+    /// The rest of the boot chain, which a restore writes, erasing the guest.
+    /// iBSS, iBEC, LLB and the restore RAM disk are used only while restoring.
+    /// `cfw update-preboot` writes TXM, SPTM and the DeviceTree without one;
+    /// they keep this value, which Launchpad reads as "not applied here", and
+    /// `fw patches` names the command.
     case restore
     /// Everything `cfw install` writes into the guest volumes.
     case updateEnvironment = "update-environment"
@@ -119,6 +121,12 @@ public enum FirmwarePatchDrift {
         /// Whether it is live in the guest; nil when the receipt does not
         /// record its part.
         public let applied: Bool?
+        /// Whether the receipt says that this guest has no use for it: neither
+        /// live nor pending, on or off.
+        public let notApplicable: Bool
+        /// Whether the selection wants it and the last run could not put it in.
+        /// No step the owner can run would change that, so it is not pending.
+        public let missed: Bool
         /// Whether the guest's restore installed a customised system, which
         /// changes what delivers a kernelcache patch.
         public let restoredCustomisedSystem: Bool
@@ -133,7 +141,7 @@ public enum FirmwarePatchDrift {
         /// Whether the wanted state still has to reach the guest. Nil when
         /// nothing records what the guest has.
         public var isPending: Bool? {
-            reference.map { $0 != wanted }
+            notApplicable || missed ? false : reference.map { $0 != wanted }
         }
 
         public var delivery: FirmwarePatchDelivery {
@@ -148,6 +156,7 @@ public enum FirmwarePatchDrift {
     ///   - planned: The plan's enabled patches, or nil with no plan.
     ///   - applied: The receipt's patches by part, or nil with no receipt. A
     ///     part missing from it leaves its patches' `applied` nil.
+    ///   - missed: The selected patches the last run could not place.
     ///   - standIns: A patch and the patch that puts the same change into
     ///     the guest another way, such as a boot-chain DeviceTree patch and the
     ///     Preboot repair for a VM restored before it
@@ -162,6 +171,7 @@ public enum FirmwarePatchDrift {
         planned: Set<String>?,
         applied: [String: Set<String>]?,
         notApplicable: Set<String> = [],
+        missed: Set<String> = [],
         standIns: [String: String] = [:],
         restoredCustomisedSystem: Bool = false,
         part: (VPhonePatchTarget) -> String,
@@ -171,17 +181,14 @@ public enum FirmwarePatchDrift {
         return declarations.map { declaration in
             let part = partOf(declaration.target)
             let isWanted = wanted.contains(declaration.identifier)
-            // A patch the guest has nothing for reads as whatever is wanted,
-            // so turning it on or off is never reported as pending.
-            var isApplied = applied?[part].map {
-                notApplicable.contains(declaration.identifier) ? isWanted : $0.contains(declaration.identifier)
-            }
+            var isApplied = applied?[part].map { $0.contains(declaration.identifier) }
             if let standIn = standIns[declaration.identifier],
                let standInTarget = targets[standIn],
                applied?[partOf(standInTarget)]?.contains(standIn) == true
             {
                 isApplied = true
             }
+            let isNotApplicable = isApplied == false && notApplicable.contains(declaration.identifier)
             return PatchState(
                 identifier: declaration.identifier,
                 target: declaration.target,
@@ -189,6 +196,8 @@ public enum FirmwarePatchDrift {
                 wanted: isWanted,
                 planned: planned.map { $0.contains(declaration.identifier) },
                 applied: isApplied,
+                notApplicable: isNotApplicable,
+                missed: isWanted && isApplied != true && !isNotApplicable && missed.contains(declaration.identifier),
                 restoredCustomisedSystem: restoredCustomisedSystem,
             )
         }

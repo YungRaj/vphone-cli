@@ -7,15 +7,15 @@
 // `cfw-kit/lib/base_stages.sh` and `scripts/patch_{camera,hv_vmm}_userland.sh`
 // invoke these by hand-written argv, so the argv is the contract.
 //
-// Nothing here parses the patchers' output, so the bar for stdout is that an
+// The install reads one line of the output, a `FirmwareGuestPatchOutcome` that
+// says why a patch is not needed. For the rest the bar for stdout is that an
 // install log still reads like the Python's — which is why every command passes
 // `log: stdout` rather than letting the library default to stderr, and prints
 // nothing of its own on top. The library already emits the Python's lines,
 // including the trailing "… complete".
 //
 // Exit codes follow the Python exactly: every one of these verbs exits 0 on a
-// no-op as well as on a patch (a self-gating patcher that finds a pre-iOS-27
-// userland has done its job), and non-zero only when the patcher throws.
+// no-op as well as on a patch, and non-zero only when the patcher throws.
 
 import ArgumentParser
 import FirmwarePatcher
@@ -123,6 +123,11 @@ enum VPhoneCustomFirmwareDyldSharedCacheVerbs {
     /// so all eight verbs are pinned here.
     static let stdout: @Sendable (String) -> Void = { print($0) }
 
+    /// Tells the install that ran the verb why the patch is not in the guest.
+    static func report(_ outcome: FirmwareGuestPatchOutcome) {
+        if let line = outcome.line { print(line) }
+    }
+
     /// `int(value, 0)`, which is how `cfw.py` reads `--target-size 0x560`.
     ///
     /// Base is taken from the prefix, so `0x560`, `0o2540`, `0b10101100000` and
@@ -228,7 +233,7 @@ struct VPhoneCustomFirmwarePatchHypervisorVirtualMachineDyldSharedCacheCommand: 
         contains it is one of the paravirt consumers that must keep seeing the
         truth — the graphics passthrough and compute/accel fast paths, which
         break if they think they are on bare metal. A site whose containing
-        dylib cannot be named is left alone rather than guessed at.
+        dylib cannot be named stops the patch before anything is written.
 
         Every page written is re-attested against the cache's code-signature
         slots, and so is every page found already mangled: a cache whose bytes
@@ -253,13 +258,14 @@ struct VPhoneCustomFirmwarePatchHypervisorVirtualMachineDyldSharedCacheCommand: 
 
     func run() throws {
         var captured = DyldSharedCacheUndoLog()
-        try DyldSharedCacheHypervisorVirtualMachinePatcher.patch(
+        let result = try DyldSharedCacheHypervisorVirtualMachinePatcher.patch(
             chunksDirectory: chunksDirectory,
             dryRun: dryRun,
             captureUndo: undo.captures,
             onUndo: { captured.merge($0) },
             log: VPhoneCustomFirmwareDyldSharedCacheVerbs.stdout,
         )
+        VPhoneCustomFirmwareDyldSharedCacheVerbs.report(result.guestOutcome)
         try undo.persist(captured, dryRun: dryRun)
     }
 }
@@ -313,7 +319,7 @@ struct VPhoneCustomFirmwarePatchMetalVertexIDFormatCommand: ParsableCommand {
 struct VPhoneCustomFirmwarePatchTextRecognitionANECommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "patch-text-recognition-ane",
-        abstract: "Let TextRecognition choose its E5 models on the paravirtual Neural Engine",
+        abstract: "Run TextRecognition's E5 models on the CPU of a guest without a Neural Engine",
     )
 
     @Argument(
@@ -322,7 +328,7 @@ struct VPhoneCustomFirmwarePatchTextRecognitionANECommand: ParsableCommand {
     )
     var chunksDirectory: URL
 
-    @Flag(name: .customLong("dry-run"), help: "Report the patch site without writing")
+    @Flag(name: .customLong("dry-run"), help: "Report the patch sites without writing")
     var dryRun = false
 
     @OptionGroup var undo: DyldSharedCacheUndoOptions
@@ -330,13 +336,14 @@ struct VPhoneCustomFirmwarePatchTextRecognitionANECommand: ParsableCommand {
     func run() throws {
         var captured = DyldSharedCacheUndoLog()
         do {
-            try DyldSharedCacheTextRecognitionANEPatcher.patch(
+            let result = try DyldSharedCacheTextRecognitionANEPatcher.patch(
                 chunksDirectory: chunksDirectory,
                 dryRun: dryRun,
                 captureUndo: undo.captures,
                 onUndo: { captured.merge($0) },
                 log: VPhoneCustomFirmwareDyldSharedCacheVerbs.stdout,
             )
+            VPhoneCustomFirmwareDyldSharedCacheVerbs.report(result.outcome)
         } catch {
             do {
                 try undo.persist(captured, dryRun: dryRun)
@@ -371,13 +378,14 @@ struct VPhoneCustomFirmwarePatchAFSCLZ4FallbackCommand: ParsableCommand {
     func run() throws {
         var captured = DyldSharedCacheUndoLog()
         do {
-            try DyldSharedCacheAFSCLZ4FallbackPatcher.patch(
+            let result = try DyldSharedCacheAFSCLZ4FallbackPatcher.patch(
                 chunksDirectory: chunksDirectory,
                 dryRun: dryRun,
                 captureUndo: undo.captures,
                 onUndo: { captured.merge($0) },
                 log: VPhoneCustomFirmwareDyldSharedCacheVerbs.stdout,
             )
+            VPhoneCustomFirmwareDyldSharedCacheVerbs.report(result.outcome)
         } catch {
             do {
                 try undo.persist(captured, dryRun: dryRun)
@@ -588,22 +596,27 @@ struct VPhoneCustomFirmwarePatchGLESPointDrawCommand: ParsableCommand {
 struct VPhoneCustomFirmwarePatchIOMFBSwapEndCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "patch-iomfb-swapend",
-        abstract: "Shrink IOMobileFramebuffer's _kern_SwapEnd payload to what the base userclient accepts",
+        abstract: "Make IOMobileFramebuffer's _kern_SwapEnd submit what the guest's kernel accepts",
         discussion: """
-        iOS 26.0/26.0.1 and 18.x ship a `_kern_SwapEnd` that hands the
-        userclient a larger input-state struct than the vphone600 base kernel's
-        `checkStructureInputSize` will take, so every present is refused and the
-        VZ view stays black. This rewrites the size register in the
-        `io_connect_method` set-up — one `mov w3, #imm` — and re-attests the page.
+        The kernel compares the size of a submitted frame with the one it was
+        built for and refuses any other, so a userland from another release
+        presents nothing and the VM window stays black. Screenshots taken in the
+        guest still work, because they do not go through this call.
+
+        --kernel reads the accepted size from the guest's kernelcache, and the
+        two sizes decide. Equal sizes need nothing. A 0x830-byte swap for a
+        kernel that accepts 0x6e0 is converted field by field, because most of
+        its fields moved. A swap below 0x560 bytes is resized for a kernel that
+        accepts 0x560. No change is known for any other pair: it is reported as
+        left out, and nothing is written.
+
+        --target-size sets the size instead, in any base `int(x, 0)` reads, and
+        rewrites only the size move of an older release. Default is 0x588 for a
+        stock 26.4 base; iOS 26.0, 18, 17 and 16 use 0x560.
 
         The site is found by shape, not offset: the selector move, then the size
         move, then the two zeroed argument registers, then the call. A userland
         whose SwapEnd no longer has that shape is an error, not a silent skip.
-
-        --target-size takes the size the base kernel accepts, in any base
-        `int(x, 0)` reads. Default is 0x588 for a stock 26.4 base. Legacy
-        installs pass 0x560. HomeView 27.3 uses 0x6e0 together with
-        `patch-iomfb-force-kern` and the 27 kernel swap handler.
 
         Already-correct is a no-op that still re-attests, so re-running over a
         patched cache is safe.
@@ -617,28 +630,49 @@ struct VPhoneCustomFirmwarePatchIOMFBSwapEndCommand: ParsableCommand {
     var chunksDirectory: URL
 
     @Option(
+        name: .customLong("kernel"),
+        help: "The guest's kernelcache (IMG4, IM4P or Mach-O), to read the accepted size from",
+        transform: URL.init(fileURLWithPath:),
+    )
+    var kernel: URL?
+
+    @Option(
         name: .customLong("target-size"),
         help: "Payload size the base kernel's userclient accepts (hex or decimal)",
         transform: VPhoneCustomFirmwareDyldSharedCacheVerbs.parseCInteger,
     )
-    var targetSize: UInt32 = DyldSharedCacheIOMFBSwapEndPatcher.defaultTargetSize
+    var targetSize: UInt32?
 
     @Flag(name: .customLong("dry-run"), help: "Report the site and the rewrite, and write nothing")
     var dryRun = false
 
     @OptionGroup var undo: DyldSharedCacheUndoOptions
 
+    func validate() throws {
+        guard kernel == nil || targetSize == nil else {
+            throw ValidationError("Use --kernel or --target-size, not both.")
+        }
+    }
+
     func run() throws {
         var captured = DyldSharedCacheUndoLog()
-        try DyldSharedCacheIOMFBSwapEndPatcher.patch(
+        let accepted = try kernel.map {
+            try IOMobileFramebufferSwapEndKernelSize.acceptedSize(in: Data(contentsOf: $0))
+        }
+        if let accepted {
+            print("  [.] the guest's kernel accepts a 0x\(String(accepted, radix: 16, uppercase: true))-byte swap")
+        }
+        let result = try DyldSharedCacheIOMFBSwapEndPatcher.patch(
             chunksDirectory: chunksDirectory,
-            targetSize: targetSize,
+            targetSize: accepted ?? targetSize ?? DyldSharedCacheIOMFBSwapEndPatcher.defaultTargetSize,
+            matchingKernel: accepted != nil,
             dryRun: dryRun,
             captureUndo: undo.captures,
             onUndo: { captured.merge($0) },
             log: VPhoneCustomFirmwareDyldSharedCacheVerbs.stdout,
         )
         try undo.persist(captured, dryRun: dryRun)
+        VPhoneCustomFirmwareDyldSharedCacheVerbs.report(result.outcome)
     }
 }
 
@@ -796,13 +830,14 @@ struct VPhoneCustomFirmwarePatchDyldSharedCacheMaxSlideCommand: ParsableCommand 
 
     func run() throws {
         var captured = DyldSharedCacheUndoLog()
-        try DyldSharedCacheMaxSlidePatcher.patch(
+        let result = try DyldSharedCacheMaxSlidePatcher.patch(
             chunksDirectory: chunksDirectory,
             dryRun: dryRun,
             force: force,
             captureUndo: undo.captures,
             onUndo: { captured.merge($0) },
         )
+        VPhoneCustomFirmwareDyldSharedCacheVerbs.report(result.guestOutcome)
         try undo.persist(captured, dryRun: dryRun)
     }
 }
@@ -825,11 +860,11 @@ struct VPhoneCustomFirmwarePatchLSDEmbeddedRegCommand: ParsableCommand {
         One instruction, found by the method's control-flow shape rather than by
         offset, and the page is re-attested afterwards.
 
-        Self-gating: a pre-iOS-27 userland has no such method, which is reported
-        and exits 0. A userland that has the method but not the shape is an
-        error — a LaunchServices rewrite has to stop the install rather than be
-        guessed at, because the silent alternative boots a guest in which no app
-        can register.
+        A userland that never asks for the entitlement does not need this, which
+        is reported and exits 0. One that asks for it without the method, or
+        without the shape, is an error — a LaunchServices rewrite has to stop the
+        install rather than be guessed at, because the silent alternative boots a
+        guest in which no app can register.
         """,
     )
 
@@ -846,13 +881,14 @@ struct VPhoneCustomFirmwarePatchLSDEmbeddedRegCommand: ParsableCommand {
 
     func run() throws {
         var captured = DyldSharedCacheUndoLog()
-        try DyldSharedCacheLSDEmbeddedRegPatcher.patch(
+        let result = try DyldSharedCacheLSDEmbeddedRegPatcher.patch(
             chunksDirectory: chunksDirectory,
             dryRun: dryRun,
             captureUndo: undo.captures,
             onUndo: { captured.merge($0) },
             log: VPhoneCustomFirmwareDyldSharedCacheVerbs.stdout,
         )
+        VPhoneCustomFirmwareDyldSharedCacheVerbs.report(result.guestOutcome)
         try undo.persist(captured, dryRun: dryRun)
     }
 }
@@ -879,9 +915,9 @@ struct VPhoneCustomFirmwarePatchMISTrustAuthCommand: ParsableCommand {
         string that names it and confirmed by the failure code its prologue
         seeds; the page is re-attested afterwards.
 
-        Self-gating: a cache whose libmis lacks that string is reported and
-        exits 0, and a cache already carrying the patched shape is a no-op. A
-        cache with the string but not the prologue is an error — MIS has been
+        A cache without libmis is reported and exits 0, and a cache already
+        carrying the patched shape is a no-op. A libmis without the string, or
+        with the string but not the prologue, is an error — MIS has been
         rewritten, and guessing at it would be worse than stopping.
         """,
     )
@@ -899,13 +935,14 @@ struct VPhoneCustomFirmwarePatchMISTrustAuthCommand: ParsableCommand {
 
     func run() throws {
         var captured = DyldSharedCacheUndoLog()
-        try DyldSharedCacheMISTrustAuthPatcher.patch(
+        let result = try DyldSharedCacheMISTrustAuthPatcher.patch(
             chunksDirectory: chunksDirectory,
             dryRun: dryRun,
             captureUndo: undo.captures,
             onUndo: { captured.merge($0) },
             log: VPhoneCustomFirmwareDyldSharedCacheVerbs.stdout,
         )
+        VPhoneCustomFirmwareDyldSharedCacheVerbs.report(result.guestOutcome)
         try undo.persist(captured, dryRun: dryRun)
     }
 }
@@ -928,9 +965,9 @@ struct VPhoneCustomFirmwarePatchXPCLWCRCommand: ParsableCommand {
         cross-checked against it, and the abort is dropped. The pages are
         re-attested.
 
-        Self-gating: the symbol is absent on pre-iOS-27 libxpc, which is
-        reported and exits 0, and a cache already carrying the patched shape is
-        a no-op. A cache with the symbol but neither shape is an error.
+        A libxpc without this assertion does not need the patch, which is
+        reported and exits 0, and a cache already carrying the patched shape is a
+        no-op. A libxpc that asserts it but has neither shape is an error.
         """,
     )
 
@@ -947,13 +984,14 @@ struct VPhoneCustomFirmwarePatchXPCLWCRCommand: ParsableCommand {
 
     func run() throws {
         var captured = DyldSharedCacheUndoLog()
-        try DyldSharedCacheXPCLWCRPatcher.apply(
+        let result = try DyldSharedCacheXPCLWCRPatcher.apply(
             directory: chunksDirectory,
             dryRun: dryRun,
             captureUndo: undo.captures,
             onUndo: { captured.merge($0) },
             log: VPhoneCustomFirmwareDyldSharedCacheVerbs.stdout,
         )
+        VPhoneCustomFirmwareDyldSharedCacheVerbs.report(result.guestOutcome)
         try undo.persist(captured, dryRun: dryRun)
     }
 }
@@ -975,8 +1013,9 @@ struct VPhoneCustomFirmwarePatchLockdownModeCommand: ParsableCommand {
         Mode off, which is the truth here — and boot continues. The page is
         re-attested.
 
-        Self-gating: pre-iOS-27 userlands have no such symbol, which is reported
-        and exits 0, and a cache already patched is a no-op.
+        A userland that never reads the sysctl does not need this, which is
+        reported and exits 0, and a cache already patched is a no-op. One that
+        reads it from code this patch does not know is an error.
         """,
     )
 
@@ -993,13 +1032,14 @@ struct VPhoneCustomFirmwarePatchLockdownModeCommand: ParsableCommand {
 
     func run() throws {
         var captured = DyldSharedCacheUndoLog()
-        try DyldSharedCacheLockdownModePatcher.patch(
+        let result = try DyldSharedCacheLockdownModePatcher.patch(
             chunksDirectory: chunksDirectory,
             dryRun: dryRun,
             captureUndo: undo.captures,
             onUndo: { captured.merge($0) },
             log: VPhoneCustomFirmwareDyldSharedCacheVerbs.stdout,
         )
+        VPhoneCustomFirmwareDyldSharedCacheVerbs.report(result.guestOutcome)
         try undo.persist(captured, dryRun: dryRun)
     }
 }

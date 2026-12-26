@@ -15,12 +15,19 @@ import Foundation
 /// (a VM started under sudo) cannot be inspected without root, so a
 /// `vphone.sock` counts as running too unless it is missing, not a socket, or
 /// refuses the connection as a stale one does. A root-owned socket this user
-/// may not connect to is running.
+/// may not connect to is running while any other user runs a machine.
 public enum VPhoneBundleActivity {
     /// The files a running VM holds open, and the ones a clone, snapshot or
-    /// revert must take together, by their names inside the bundle.
+    /// revert must take together, by their names inside the bundle. A running
+    /// VM with a remote disk holds the disk's cache file open instead of an
+    /// image; clones, snapshots and reverts refuse such a machine.
     public static func stateFileNames(of bundle: VPhoneBundle) -> [String] {
-        [bundle.manifest.diskImage, bundle.manifest.sepStorage, bundle.manifest.nvramStorage]
+        [diskFileName(of: bundle), bundle.manifest.sepStorage, bundle.manifest.nvramStorage]
+    }
+
+    /// The file a VM process keeps open for as long as its disk is attached.
+    public static func diskFileName(of bundle: VPhoneBundle) -> String {
+        bundle.manifest.hasRemoteDisk ? VPhoneRemoteDisk.cacheFileName : bundle.manifest.diskImage
     }
 
     /// Throws `VPhoneBundleActivityError.running` unless the machine is stopped.
@@ -78,7 +85,7 @@ public enum VPhoneBundleActivity {
     ///
     /// Waits on the processes that run a machine and hold a state file,
     /// this machine's VM process (found by `--config`; it binds `vphone.sock`),
-    /// and the control socket. Returns
+    /// the control socket, and the directory launch lock. Returns
     /// `(message: "<name>: stopped", isError: false)` once all are gone, or
     /// an error naming what is left after `maxSleeps` sleeps of `interval`.
     public static func confirmStopped(
@@ -97,22 +104,25 @@ public enum VPhoneBundleActivity {
                     .map { VPhoneProcessHolder(pid: $0) }
             },
             socketIsLive: { controlSocketIsLive(socket) || controlSocketIsLive(vsock) },
+            launchLockIsHeld: { VPhoneMachineLaunchLock.isHeld(directory: bundle.url) },
             sleep: { Thread.sleep(forTimeInterval: $0) },
         )
     }
 
     /// The decision behind `confirmStopped`, with the process table, the
-    /// socket probe and the clock injected. Iteration-counted (not
-    /// wall-clock): at most `maxSleeps` sleeps, so at most `maxSleeps + 1`
-    /// probes. A holder that does not run a machine (Launchpad's disk meter,
-    /// Spotlight, a backup tool) neither extends the wait nor fails the stop.
-    /// The socket is probed only once no process that runs a machine is left.
+    /// socket probe, the launch-lock probe and the clock injected.
+    /// Iteration-counted (not wall-clock): at most `maxSleeps` sleeps, so at
+    /// most `maxSleeps + 1` probes. A holder that does not run a machine
+    /// (Launchpad's disk meter, Spotlight, a backup tool) neither extends the
+    /// wait nor fails the stop. The socket is probed only once no process that
+    /// runs a machine is left, and the launch lock only once the socket is down.
     static func confirmStopped(
         name: String,
         maxSleeps: Int,
         interval: TimeInterval,
         holders: () -> [VPhoneProcessHolder],
         socketIsLive: () -> Bool,
+        launchLockIsHeld: () -> Bool = { false },
         sleep: (TimeInterval) -> Void,
     ) -> (message: String, isError: Bool) {
         var sleeps = 0
@@ -123,13 +133,19 @@ public enum VPhoneBundleActivity {
                 .filter(\.runsMachine)
                 .sorted { $0.pid < $1.pid }
                 .filter { seen.insert($0.pid).inserted }
-            if machine.isEmpty, !socketIsLive() {
+            let socketLive = machine.isEmpty ? socketIsLive() : false
+            let lockHeld = machine.isEmpty && !socketLive ? launchLockIsHeld() : false
+            if machine.isEmpty, !socketLive, !lockHeld {
                 return (message: "\(name): stopped", isError: false)
             }
             if sleeps >= maxSleeps {
-                return machine.isEmpty
-                    ? (message: "\(name): could not stop; its control socket is still live", isError: true)
-                    : (message: "\(name): could not stop; still held by \(VPhoneProcessHolder.describe(machine))", isError: true)
+                if !machine.isEmpty {
+                    return (message: "\(name): could not stop; still held by \(VPhoneProcessHolder.describe(machine))", isError: true)
+                }
+                if socketLive {
+                    return (message: "\(name): could not stop; its control socket is still live", isError: true)
+                }
+                return (message: "\(name): could not stop; its launch lock is still held", isError: true)
             }
             sleep(interval)
             sleeps += 1
@@ -219,31 +235,15 @@ public enum VPhoneBundleActivity {
 
     // MARK: - Control socket
 
-    /// Whether `vphone.sock` belongs to a live VM. Only two answers mean it
-    /// does not: no socket there (nothing at the path, or something other than
-    /// a socket, judged without following a link), and a socket whose
-    /// `connect` fails with ECONNREFUSED or ENOENT, the file a VM that exited
-    /// leaves behind. Any other failure counts as live: a VM started under
-    /// sudo owns its socket as root with mode 0755, so this user's `connect`
-    /// fails with EACCES while the VM runs, and its processes are hidden from
-    /// `processesHolding` too.
+    /// Whether `vphone.sock` belongs to a live VM. It does not when no socket
+    /// is there (nothing at the path, or something other than a socket, judged
+    /// without following a link), or when nobody serves it. That matters for a
+    /// VM under sudo above all: its open files are hidden from
+    /// `processesHolding`.
     private static func controlSocketIsLive(_ url: URL) -> Bool {
         var info = stat()
         guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFSOCK else { return false }
-        switch VPhoneUnixSocket.connect(to: url.path) {
-        case let .success(fd):
-            close(fd)
-            return true
-        case let .failure(.connect(failure)):
-            return failure != ECONNREFUSED && failure != ENOENT
-        case .failure(.pathTooLong), .failure(.socket):
-            // A socket that cannot be probed (a path too long for sun_path, or
-            // no descriptor to probe with) is there all the same, and calling
-            // it stale would let a clone or revert copy or replace the state
-            // files of a running guest, so it counts as live; removing a stale
-            // one by hand clears the refusal.
-            return true
-        }
+        return VPhoneUnixSocket.isLive(url.path)
     }
 }
 

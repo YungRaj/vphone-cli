@@ -1,11 +1,12 @@
 // FirmwareGuestDisplayPatchSet.swift — Manifest for the guest display path.
 //
-// IOMFB talks to a framebuffer that does not exist on a research board. Which
-// patch is needed depends on the userland: a 27 base routes the swap through the
-// kernel, while 26.0 and 18.x only need the swap-end structure resized. HomeView
-// 27.3 needs both, with a different target size. The legacy resize is for a
-// 26.x kernel: an 18.x userland on its own release's research board kernel
-// submits the structure that kernel expects, and the resized one fails
+// IOMFB talks to a framebuffer that does not exist on a research board. A 27
+// base routes the swap through the kernel. That kernel accepts a frame of one
+// size only, and a cloudOS kernel is often not the one the userland was built
+// for. So the swap-end patch is on for every guest and asks no version: the
+// installer reads the size the userland submits and the one the guest's own
+// kernel accepts, and the two decide. Equal sizes need nothing, as for an 18.x
+// userland on its own release's kernel, where a resized structure would fail
 // (`swap_end returned error e00002c2`, a black screen).
 //
 // The paravirtual GPU reports no framebuffer compression, so a 27 iPad in
@@ -18,8 +19,8 @@ import VPhonePatchKit
 
 public enum FirmwareGuestDisplayPatchSet {
     public static let identifier = "com.vphone.patchset.guest.display"
+    public static let swapEnd = "dyld-boot-iomfb_swapend"
     public static let homeViewSwapEnd = "dyld-exp-homeview_swapend"
-    public static let homeView273 = VPhoneVersionRequirement.release(major: 27, minor: 3)
 
     public static let manifest = VPhonePatchSetManifest(
         identifier: identifier,
@@ -37,12 +38,8 @@ public enum FirmwareGuestDisplayPatchSet {
             VPhonePatchDeclaration(
                 identifier: homeViewSwapEnd,
                 title: "HomeView framebuffer layout",
-                summary: "Aligns the frame identifier and layers and adjusts the submission size for the 26.4 kernel with the 27 swap handler. Without it HomeView 27.3 boots to a black display.",
+                summary: "Converts the swap HomeView submits to the layout the guest's kernel accepts, by the sizes read from both. Without it a HomeView whose swap is newer than its kernel boots to a black display.",
                 target: .dyldSharedCache,
-                applicability: VPhonePatchApplicability(
-                    iOSBase: homeView273,
-                    cloudOS: .release(major: 26, minor: 4),
-                ),
             ),
             VPhonePatchDeclaration(
                 identifier: quartzCoreUnrotatedFramebuffer,
@@ -52,14 +49,10 @@ public enum FirmwareGuestDisplayPatchSet {
                 applicability: VPhonePatchApplicability(iOSBase: .major(27)),
             ),
             VPhonePatchDeclaration(
-                identifier: "dyld-boot-iomfb_swapend",
-                title: "IOMFB swap-end size",
-                summary: "Resizes the swap-end structure a 27.3+, 26.0, 18.x or experimental 17.7/16.x userland submits to a 26.x kernel, and aligns the 27.3+ frame token and layers for the 26.4 swap handler.",
+                identifier: swapEnd,
+                title: "IOMFB swap-end structure",
+                summary: "Converts or resizes the swap the system submits to the layout the guest's kernel accepts, by the sizes read from both. Without it a system whose swap differs from its kernel's leaves the VM window black.",
                 target: .dyldSharedCache,
-                applicability: VPhonePatchApplicability(
-                    iOSBase: .oneOf([.atLeast(major: 27, minor: 3), .release(major: 26, minor: 0), .major(18), .major(17), .major(16)]),
-                    cloudOS: .major(26),
-                ),
                 bootEssential: true,
             ),
         ],
@@ -70,7 +63,4 @@ public enum FirmwareGuestDisplayPatchSet {
 
     /// QuartzCore: no rotated framebuffer texture on a GPU without compression.
     public static let quartzCoreUnrotatedFramebuffer = "dyld-cfw-quartzcore_unrotated_framebuffer"
-
-    /// The swap-end target size the verb is invoked with.
-    public static let swapEndTargetSize = "0x560"
 }

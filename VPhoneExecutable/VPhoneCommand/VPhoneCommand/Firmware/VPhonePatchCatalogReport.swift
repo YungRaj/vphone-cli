@@ -99,6 +99,7 @@ public struct VPhonePatchCatalogReport: Sendable {
                 planned: plan.map { Set($0.enabledPatches) },
                 applied: receipt.map { $0.parts.mapValues { Set($0.patches) } },
                 notApplicable: Set(receipt?.parts.values.flatMap(\.notApplicable) ?? []),
+                missed: VPhoneVirtualMachinePatchReceipt.missedPatches(receipt: receipt, plan: plan),
                 standIns: FirmwareGuestSystemPatchSet.prebootRepairs,
                 restoredCustomisedSystem: VPhoneCustomFirmwareInstaller.restoredCustomisedSystem(plan),
                 part: VPhoneVirtualMachinePatchReceipt.part(for:),
@@ -128,7 +129,7 @@ public struct VPhonePatchCatalogReport: Sendable {
         private enum CodingKeys: String, CodingKey {
             case identifier, title, summary, patchSet, patchSetName, target, applicability
             case bootEssential, inPreset, enabled
-            case part, wanted, planned, applied, pending, delivery
+            case part, wanted, planned, applied, notApplicable, missed, pending, delivery
         }
 
         /// The machine fields are written as `null` rather than left out when
@@ -151,6 +152,8 @@ public struct VPhonePatchCatalogReport: Sendable {
             try container.encode(state.wanted, forKey: .wanted)
             try container.encode(state.planned, forKey: .planned)
             try container.encode(state.applied, forKey: .applied)
+            try container.encode(state.notApplicable, forKey: .notApplicable)
+            try container.encode(state.missed, forKey: .missed)
             try container.encode(state.isPending, forKey: .pending)
             try container.encode(state.isPending == true ? state.delivery.rawValue : nil, forKey: .delivery)
         }
@@ -190,7 +193,7 @@ public struct VPhonePatchCatalogReport: Sendable {
 
         private enum CodingKeys: String, CodingKey {
             case vmName, activePreset, blockedPatches, allowedPatches, presets, patches, features
-            case planRecorded, receiptRecorded, receiptParts, installed, pendingPatches
+            case planRecorded, receiptRecorded, receiptParts, installed, pendingPatches, missedPatches
         }
 
         func encode(to encoder: any Encoder) throws {
@@ -212,6 +215,7 @@ public struct VPhonePatchCatalogReport: Sendable {
                 known.isEmpty ? nil : known.count(where: { $0 }),
                 forKey: .pendingPatches,
             )
+            try container.encode(patches.count(where: { $0.state?.missed == true }), forKey: .missedPatches)
         }
     }
 
@@ -379,8 +383,13 @@ public struct VPhonePatchCatalogReport: Sendable {
             if entry.bootEssential {
                 notes.append("boot-essential")
             }
-            if let state = entry.state, state.isPending == true {
+            if let state = entry.state, state.missed {
+                notes.append("MISSED")
+            } else if let state = entry.state, state.isPending == true {
                 notes.append(state.wanted ? "not applied yet" : "still applied")
+            } else if entry.enabled, let state = entry.state, state.notApplicable {
+                notes.append(state.part == VPhoneVirtualMachinePatchReceipt.guestPart
+                    ? "not for this guest" : "not used on this \(state.part)")
             }
             let suffix = notes.isEmpty ? "" : "  (\(notes.joined(separator: ", ")))"
             lines.append("    \(box) \(entry.identifier)\(suffix)")
@@ -402,12 +411,21 @@ public struct VPhonePatchCatalogReport: Sendable {
         }
 
         if let vmName, let machine, let states = states() {
+            let missed = states.filter(\.missed)
+            if !missed.isEmpty {
+                lines.append("")
+                lines.append("\(missed.count) selected patch(es) MISSED: they are not in effect,"
+                    + " because the finder did not match this firmware or the step failed.")
+                lines += missed.sorted { $0.identifier < $1.identifier }.map { "  \($0.identifier) in \($0.target.description)" }
+            }
             let pending = states.filter { $0.isPending == true }
-            if pending.isEmpty {
+            if pending.isEmpty, missed.isEmpty {
                 if states.contains(where: { $0.isPending != nil }) {
                     lines.append("")
                     lines.append("Every patch matches what is recorded for this machine.")
                 }
+            } else if pending.isEmpty {
+                // Nothing the owner can run would change the list above.
             } else if machine.installed == true {
                 lines.append("")
                 lines.append("\(pending.count) patch(es) differ from what the guest has. To apply them:")
@@ -444,17 +462,21 @@ public struct VPhonePatchCatalogReport: Sendable {
         var lines: [String] = []
         for part in byPart.keys.sorted(by: { partOrder($0) < partOrder($1) }) {
             let states = byPart[part] ?? []
-            guard let delivery = states.first?.delivery else { continue }
-            let step = switch delivery {
+            guard let first = states.first else { continue }
+            let component = VPhoneFirmwareComponent(rawValue: part)
+            let step = switch first.delivery {
             case .firmwarePatch:
                 "run `vphone-cli fw patch \(vm)`; it takes effect at the next boot."
                     + " It needs the VM's restore tree (kept with `--keep-artifacts`)."
             case .updateKernel:
                 "run `vphone-cli cfw update-kernel \(vm)` with the machine off;"
                     + " it re-patches the kernelcache and keeps the guest's data (no restore)."
-            case .restore where part == VPhoneFirmwareComponent.iBSS.rawValue
-                || part == VPhoneFirmwareComponent.iBEC.rawValue:
+            case .restore where component.map(VPhoneMachineTemplateKeys.isDFUOnlyComponent) == true:
                 "used only while restoring, so the change matters at the next restore and not to this guest."
+            case .restore where !first.restoredCustomisedSystem
+                && component.map(VPhoneCustomFirmwareInstaller.allPrebootComponents.contains) == true:
+                "run `vphone-cli cfw update-preboot \(vm) --component \(part.lowercased())` with the machine off;"
+                    + " it re-patches \(part) from FirmwareOriginals and keeps the guest's data (no restore)."
             case .restore:
                 "only a restore writes \(part), and a restore erases the guest's data: there is no in-place one."
             case .updateEnvironment:

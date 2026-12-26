@@ -505,19 +505,32 @@ struct IBootPatcherIdempotencyTests {
     }
 }
 
-struct IM4PPayloadParityTests {
-    @Test func `ibss IM 4 P payload matches raw and CFW patcher finds nonce patch`() throws {
-        let baseDir = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("ipsws/patch_refactor_input")
+/// Images from Apple's firmware, which the repository does not hold.
+enum PatchInput {
+    static let directory = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("ipsws/patch_refactor_input")
 
-        let rawIBSS = try Data(contentsOf: baseDir.appendingPathComponent("raw_payloads/ibss.bin"))
+    static func has(_ files: String...) -> Bool {
+        files.allSatisfy { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }
+    }
+
+    static let missing: Comment = "needs images from Apple's firmware in ipsws/patch_refactor_input"
+}
+
+struct IM4PPayloadParityTests {
+    private static let ibss = "Firmware/dfu/iBSS.vresearch101.RELEASE.im4p"
+    private static let txm = "Firmware/txm.iphoneos.research.im4p"
+
+    @Test(.enabled(if: PatchInput.has("raw_payloads/ibss.bin", Self.ibss), PatchInput.missing))
+    func `ibss IM 4 P payload matches raw and CFW patcher finds nonce patch`() throws {
+        let rawIBSS = try Data(contentsOf: PatchInput.directory.appendingPathComponent("raw_payloads/ibss.bin"))
         let (im4pPayload, _) = try IM4PHandler.load(
-            contentsOf: baseDir.appendingPathComponent("Firmware/dfu/iBSS.vresearch101.RELEASE.im4p"),
+            contentsOf: PatchInput.directory.appendingPathComponent(Self.ibss),
         )
 
         #expect(im4pPayload == rawIBSS)
@@ -527,16 +540,9 @@ struct IM4PPayloadParityTests {
         #expect(records.count == 1)
     }
 
-    @Test func `saving IBSSIM 4 P round trips payload`() throws {
-        let baseDir = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("ipsws/patch_refactor_input")
-
-        let sourceURL = baseDir.appendingPathComponent("Firmware/dfu/iBSS.vresearch101.RELEASE.im4p")
+    @Test(.enabled(if: PatchInput.has(Self.ibss), PatchInput.missing))
+    func `saving IBSSIM 4 P round trips payload`() throws {
+        let sourceURL = PatchInput.directory.appendingPathComponent(Self.ibss)
         let originalFile = try Data(contentsOf: sourceURL)
         let (payload, im4p) = try IM4PHandler.load(contentsOf: sourceURL)
 
@@ -575,16 +581,9 @@ struct IM4PPayloadParityTests {
         }
     }
 
-    @Test func `saving TXMIM 4 P preserves PAYP trailer`() throws {
-        let baseDir = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("ipsws/patch_refactor_input")
-
-        let sourceURL = baseDir.appendingPathComponent("Firmware/txm.iphoneos.research.im4p")
+    @Test(.enabled(if: PatchInput.has(Self.txm), PatchInput.missing))
+    func `saving TXMIM 4 P preserves PAYP trailer`() throws {
+        let sourceURL = PatchInput.directory.appendingPathComponent(Self.txm)
         let originalFile = try Data(contentsOf: sourceURL)
         let (payload, im4p) = try IM4PHandler.load(contentsOf: sourceURL)
 
@@ -626,6 +625,32 @@ struct FirmwarePipelineTests {
         #expect(pipeline.readGuestDevice(root) == .homeAccessory17_2)
         #expect(recorded.isEnabled(FirmwareGuestSystemPatchSet.tvOTAUserland) == !native)
         #expect(recorded.notApplicablePatches.contains(FirmwareGuestSystemPatchSet.tvOTAUserland) == native)
+    }
+
+    /// Nothing is staged in either VM folder: with an OTA recorded, the patch
+    /// stays selected, so that `cfw install` stops at the missing payload.
+    @Test(arguments: [true, false])
+    func `a HomePod asks for an OTA only when its restore tree records one`(native: Bool) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try PropertyListEncoder().encode(["SupportedProductTypes": ["AudioAccessory5,1"]])
+            .write(to: root.appendingPathComponent("iPhone-BuildManifest.plist"))
+        if !native {
+            try PropertyListEncoder().encode(["ProductVersion": "27.3.1"])
+                .write(to: root.appendingPathComponent(FirmwarePipeline.otaVersionFileName))
+        }
+        let ota = FirmwareGuestSystemPatchSet.homePodOTAUserland
+        let pipeline = FirmwarePipeline(vmDirectory: root, variant: .jb, verbose: false,
+                                        preset: FirmwarePatchSetCatalog.homePodMiniPreset)
+        let base = VPhoneVersion("27.3.1"), cloud = VPhoneVersion("26.4")
+        let plan = try #require(try pipeline.resolvePlan(iOSBase: base, cloudOS: cloud))
+        #expect(plan.isEnabled(ota))
+        try pipeline.resolveFirmwareApplicability(restoreDir: root, iOSBase: base, cloudOS: cloud, plan: plan)
+        let recorded = VPhoneVirtualMachinePatchPlan(plan: plan, iOSBase: base, cloudOS: cloud,
+                                                     notApplicablePatches: pipeline.notApplicablePatches)
+        #expect(recorded.isEnabled(ota) == !native)
+        #expect(recorded.notApplicablePatches.contains(ota) == native)
     }
 
     @Test func `public JB includes the former EXP device tree patchers, not the hv_vmm rename`() throws {

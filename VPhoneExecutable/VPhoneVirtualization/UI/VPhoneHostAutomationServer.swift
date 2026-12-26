@@ -31,7 +31,7 @@ import VPhoneCoreKit
 ///   {"t":"swipe","x1":645,"y1":2600,"x2":645,"y2":1400,"ms":300}  → swipe
 ///   {"t":"key","name":"home"}                   → hardware key (home/power/volup/voldown)
 ///   {"t":"key","name":"cmd+v"}                  → any other name goes to vphoned `input.key`
-///   {"t":"hostkey","keys":"ctrl+space"}         → the same key events a Mac keyboard gives the VM
+///   {"t":"hostkey","keys":"ctrl+space"}         → the same key events a Mac keyboard gives the VM; "hold":ms keeps it down
 ///                                                 window, through `VPhoneApplication` and the virtual
 ///                                                 keyboard (windowed launches only)
 ///   {"t":"type","text":"Hello"}                 → set guest clipboard
@@ -52,6 +52,13 @@ import VPhoneCoreKit
 ///   {"t":"network.conditioner","settings":{"enabled":true,"inbound_ms":50}} → omit settings to read
 ///   {"t":"network"}                             → the NIC's state, in `"result"`
 ///   {"t":"network","link":"down"}               → unplug (`up` replugs); not saved
+///   {"t":"network","mode":"tunnel"}             → switch network mode (`nat`, `tunnel`, `none`); saved for the next launch
+///   {"t":"usbip"}                               → whether a USB/IP client on this Mac can take or has the
+///                                                 guest's USB device: `available` (else `reason` and
+///                                                 `message`), `listening`, `attached`, `bus_id`, and `port`
+///                                                 while listening
+///   {"t":"usbip","state":"on"}                  → listen on 127.0.0.1 for one client, up to 30 seconds
+///   {"t":"usbip","state":"off"}                 → stop listening and take the device back
 ///   {"t":"balloon"}                             → VirtIO memory balloon telemetry in `"result"`
 ///   {"t":"balloon","target_mb":4096}            → set target guest RAM in MiB (pauses auto unless `"auto":true`)
 ///   {"t":"balloon","min_mb":4096,"auto":true}   → set elastic floor in MiB and enable closed-loop watermark control
@@ -85,7 +92,7 @@ import VPhoneCoreKit
 ///                                                 `resume_error` when the dump was saved but the guest
 ///                                                 could not be resumed
 ///
-/// All commands except "screenshot", "rpc", "push", "pull", "network", "network.conditioner", "balloon",
+/// All commands except "screenshot", "rpc", "push", "pull", "network", "network.conditioner", "usbip", "balloon",
 /// "battery", "pause", "resume", "snapshot.save", "memory.dump" and "process.dump" wait briefly then capture a compact screen image returned as
 /// `"image":"<base64>"` in the response.
 /// Pass `"screen":false` to skip the capture; "rpc" captures only when sent
@@ -107,6 +114,7 @@ class VPhoneHostAutomationServer {
     }
 
     let socketPath: String
+    var boundSocket: VPhoneUnixSocket.BoundPath?
     var listenFD: Int32 = -1
     var isStopped = false
     var inFlightTasks: [UUID: Task<Void, Never>] = [:]
@@ -121,6 +129,8 @@ class VPhoneHostAutomationServer {
     weak var control: VPhoneGuestControl?
     /// For the `network` command; nil until the VM exists.
     weak var virtualMachine: VPhoneVirtualMachine?
+    /// For the `network` command's `"mode"`; nil in DFU mode or before the VM exists.
+    var onNetworkModeChange: ((VPhoneVirtualMachineManifest.NetworkConfig.NetworkMode) async throws -> VPhoneNetworkSwitchResult)?
     /// For the `battery` command; nil in DFU mode or before the VM exists.
     weak var batteryController: VPhoneBatteryController?
     /// Powers off the process cleanly after `snapshot.save` with `"exit": true`,

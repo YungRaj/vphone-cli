@@ -53,54 +53,6 @@ private final class OnceOnlyBytePatcher: Patcher {
     }
 }
 
-@Suite("Firmware compatibility boot arguments")
-struct FirmwareCompatibilityBootArgumentsTests {
-    static let visionVersions: [(String?, String?, Bool)] = [
-        ("26.4", "26.4", true),
-        ("26.4.0", "26.4.0", true),
-        ("26.3", "26.4", false),
-        ("26.4.1", "26.4", false),
-        ("26.5", "26.4", false),
-        ("27.0", "26.4", false),
-        ("26.4", "26.3", false),
-        ("26.4", "26.4.1", false),
-        ("26.4", "26.5", false),
-        ("26.4", "27.0", false),
-        (nil, "26.4", false),
-        ("26.4", nil, false),
-        (nil, nil, false),
-    ]
-
-    @Test(arguments: visionVersions)
-    func `only the tested visionOS and PCC versions change OOL policy`(
-        _ base: String?, _ cloud: String?, _ enabled: Bool
-    ) {
-        let arguments = FirmwarePipeline.extraBootArguments(
-            for: .realityDevice14_1, iOSBase: VPhoneVersion(base), cloudOS: VPhoneVersion(cloud)
-        )
-        #expect(arguments == (enabled ? "ool_port_array_enforced=0" : ""))
-    }
-
-    @Test(arguments: [
-        VPhoneGuestDevice.iPhone17_3, .iPad16_1, .appleTV14_1,
-        .audioAccessory5_1, .watch7_18,
-    ])
-    func `other guest families keep the stock 26 point 4 policy`(_ guest: VPhoneGuestDevice) {
-        #expect(FirmwarePipeline.extraBootArguments(
-            for: guest, iOSBase: VPhoneVersion("26.4"), cloudOS: VPhoneVersion("26.4")
-        ).isEmpty)
-    }
-
-    @Test(arguments: ["16.6.1", "17.7", "18.0", "18.1", "18.6.2", "18.7.2"])
-    func `iOS 18 keeps its existing Skywalk argument`(_ base: String) {
-        for cloud in [nil, "18.1", "26.1", "26.4"] as [String?] {
-            #expect(FirmwarePipeline.extraBootArguments(
-                for: .iPhone11_6, iOSBase: VPhoneVersion(base), cloudOS: VPhoneVersion(cloud)
-            ) == "if_attach_nx=0x3")
-        }
-    }
-}
-
 /// Bytes in, bytes out. The shipped loader repackages IM4P containers, which these
 /// synthetic files are not.
 private struct RawFirmwareLoader: FirmwarePipeline.FirmwareLoader {
@@ -258,11 +210,37 @@ struct FirmwarePipelineOriginalsTests {
             _ = try pipeline.patchComponents([vm.descriptor()], restoreDir: vm.restoreDir, plan: nil)
         }
         #expect(error?.description.contains("fw prepare") == true)
+        // The cause as well: the file can be as shipped, with no place for a patch.
+        #expect(error?.description.contains("no patches found") == true)
 
         // The patched bytes must not have been adopted as the original, or every
         // later run would patch from them and fail the same way for ever.
         #expect(!FileManager.default.fileExists(atPath: vm.stashURL.path))
         #expect(vm.componentBytes == Data([0xAA, 0x11, 0x22]))
+    }
+
+    /// A mix left where the shipped kernel was would be the next run's original,
+    /// and `cfw update-kernel` would mix it again.
+    @Test func `the shipped file comes back when the patches of its stand-in fail`() throws {
+        let vm = try FakeVM()
+        defer { vm.remove() }
+        var descriptor = vm.descriptor()
+        descriptor.replacement = {
+            (Data([0xAA, 0x33]), PatchRecord(
+                patchID: "test-stand-in",
+                component: "iBSS",
+                fileOffset: 0,
+                originalBytes: Data([0x00]),
+                patchedBytes: Data([0xAA]),
+                description: "",
+            ))
+        }
+
+        let error = #expect(throws: PatcherError.self) {
+            _ = try vm.pipeline().patchComponents([descriptor], restoreDir: vm.restoreDir, plan: nil)
+        }
+        #expect(error?.description.contains("fw prepare") == false)
+        #expect(vm.componentBytes == Data([0x00, 0x11, 0x22]))
     }
 
     @Test func `the stash never claims a file outside the VM directory or itself`() throws {

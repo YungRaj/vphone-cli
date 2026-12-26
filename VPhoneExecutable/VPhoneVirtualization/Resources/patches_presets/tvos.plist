@@ -95,6 +95,9 @@
 			<string>preboot-homepod-exp-cryptex_class</string>
 			<string>preboot-homepod-exp-audio_product</string>
 			<string>kernel-exp-frida_thread_set_state_entitlement_flag</string>
+			<string>kernel-exp-frida_tss_clause_exception</string>
+			<string>kernel-exp-frida_tss_clause_audit</string>
+			<string>kernel-exp-frida_tss_clause_debug_flavors</string>
 			<string>kernel-cfw-paravirt_gpu_task3</string>
 			<string>kernel-cfw-paravirt_gles_renderer</string>
 			<string>kernel-cfw-virtio_balloon</string>
@@ -122,7 +125,6 @@
 			<string>dyld-exp-settings_software_update_row</string>
 			<string>dyld-boot-arm64e_x1_bootstrap</string>
 			<string>dyld-boot-iomfb_force_kern</string>
-			<string>dyld-boot-iomfb_swapend</string>
 			<string>dyld-boot-lockdown_mode</string>
 			<string>dyld-boot-lsd_embedded_reg</string>
 			<string>dyld-boot-maxslide</string>
@@ -175,6 +177,7 @@
 			<string>system-voiceovertouchpopaccessibility-cfw-arm64e_x1</string>
 			<string>system-activity_widget-cfw-arm64e_x1</string>
 			<string>system-com_apple_nanotimekit_createwatchface-cfw-arm64e_x1</string>
+			<string>system-diskarbitrationd-cfw-arm64e_x1</string>
 			<string>system-libdispatch-cfw-arm64e_x1_introspection</string>
 			<string>system-libbacktracerecording-cfw-arm64e_x1</string>
 			<string>system-libmainthreadchecker-cfw-arm64e_x1</string>
@@ -182,6 +185,8 @@
 			<string>system-libviewdebuggersupport-cfw-arm64e_x1</string>
 			<string>system-liblogredirect-cfw-arm64e_x1</string>
 			<string>system-libmtlhud-cfw-arm64e_x1</string>
+			<string>system-accessibilitybundles-cfw-arm64e_x1</string>
+			<string>system-coreimagefilters-cfw-arm64e_x1</string>
 			<string>system-libglinterpose-cfw-arm64e_x1</string>
 			<string>system-libmetalmetricsinterpose-cfw-arm64e_x1</string>
 			<string>system-debughierarchyfoundation-cfw-arm64e_x1</string>

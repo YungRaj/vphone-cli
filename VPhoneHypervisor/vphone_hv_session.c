@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <mach/mach.h>
 #include <string.h>
 
 struct vphone_hv_session {
@@ -35,6 +36,7 @@ struct vphone_hv_session {
     char               *virtio_fs_path_owned;
     char               *disk_io_owned[4];
     char               *snapshot_load_dir_owned;
+    char               *shader_cache_path_owned;
 };
 
 static vphone_hv_session_t *g_active_session = NULL;
@@ -135,6 +137,7 @@ static void session_free_owned_strings(vphone_hv_session_t *s) {
     free(s->virtio_fs_tag_owned);  s->virtio_fs_tag_owned = NULL;
     free(s->virtio_fs_path_owned); s->virtio_fs_path_owned = NULL;
     free(s->snapshot_load_dir_owned); s->snapshot_load_dir_owned = NULL;
+    free(s->shader_cache_path_owned); s->shader_cache_path_owned = NULL;
     for (size_t i = 0; i < sizeof(s->disk_io_owned) / sizeof(s->disk_io_owned[0]); i++) {
         free(s->disk_io_owned[i]); s->disk_io_owned[i] = NULL;
     }
@@ -286,8 +289,12 @@ vphone_hv_session_t *vphone_hv_session_create(const vphone_hv_config_t *cfg, cha
     vphone_hv_g_height = cfg->screen_height ? cfg->screen_height : 2266U;
     vphone_hv_g_ppi = cfg->screen_ppi ? cfg->screen_ppi : 326U;
     vphone_hv_g_scale = (cfg->screen_scale >= 1U && cfg->screen_scale <= 4U) ? cfg->screen_scale : 2U;
+    vphone_hv_g_refresh_hz = (cfg->screen_refresh_hz >= 1U && cfg->screen_refresh_hz <= 240U) ? cfg->screen_refresh_hz : 60U;
     if (cfg->snapshot_load_dir && cfg->snapshot_load_dir[0]) {
         if (!session_dup_str(cfg->snapshot_load_dir, &s->snapshot_load_dir_owned, &vphone_hv_g_snapshot_load_dir, err_buf, err_cap)) goto fail;
+    }
+    if (cfg->shader_cache_path && cfg->shader_cache_path[0]) {
+        if (!session_dup_str(cfg->shader_cache_path, &s->shader_cache_path_owned, &vphone_hv_g_shader_cache_path, err_buf, err_cap)) goto fail;
     }
     vphone_hv_g_net_fd = cfg->net_fd;
     vphone_hv_g_close_net_fd = false; /* Caller retains ownership of cfg->net_fd */
@@ -295,7 +302,21 @@ vphone_hv_session_t *vphone_hv_session_create(const vphone_hv_config_t *cfg, cha
     vphone_hv_g_headless = cfg->headless;
     vphone_hv_g_enable_stdin_rx = cfg->enable_stdin_rx;
     vphone_hv_g_disable_balloon = cfg->disable_balloon;
+    vphone_hv_g_disable_keyboard = cfg->disable_keyboard;
     vphone_hv_g_ac_power_only = cfg->ac_power_only;
+    vphone_hv_g_external_ram = (uint8_t *)cfg->external_ram_ptr;
+    vphone_hv_g_external_ram_size = cfg->external_ram_size;
+    if (cfg->external_ram_entry != MACH_PORT_NULL) {
+        kern_return_t kr = mach_port_mod_refs(mach_task_self(), cfg->external_ram_entry,
+                                              MACH_PORT_RIGHT_SEND, 1);
+        if (kr != KERN_SUCCESS) {
+            vphone_hv_set_err(err_buf, err_cap, "failed to retain external_ram_entry send right");
+            goto fail;
+        }
+        vphone_hv_g_external_ram_entry = cfg->external_ram_entry;
+    }
+    vphone_hv_g_external_ram_prepopulated = cfg->external_ram_prepopulated;
+    vphone_hv_g_external_disk_snapshot = cfg->external_disk_snapshot;
     vphone_hv_g_wd_sec = 0;
     if (vphone_hv_g_fw_dir && vphone_hv_g_fw_dir[0]) session_load_optional_bmh(vphone_hv_g_fw_dir);
 
@@ -355,6 +376,7 @@ bool vphone_hv_session_is_running(vphone_hv_session_t *s) {
 
 int vphone_hv_session_pause(vphone_hv_session_t *s) {
     if (!s) return -1;
+    vphone_usb_set_guest_paused(vphone_hv_g_usb, true);
     vphone_hv_vcpu_pause_user();
     if (vphone_hv_g_sep) (void)vphone_sep_pause(vphone_hv_g_sep);
     return 0;
@@ -364,6 +386,7 @@ int vphone_hv_session_resume(vphone_hv_session_t *s) {
     if (!s) return -1;
     if (vphone_hv_g_sep) (void)vphone_sep_resume(vphone_hv_g_sep);
     vphone_hv_vcpu_resume_user();
+    vphone_usb_set_guest_paused(vphone_hv_g_usb, false);
     return 0;
 }
 
@@ -372,12 +395,34 @@ bool vphone_hv_session_is_paused(vphone_hv_session_t *s) {
     return vphone_hv_vcpu_is_user_paused();
 }
 
+bool vphone_hv_session_usb_ip_start(vphone_hv_session_t *s, char *err_buf, size_t err_cap) {
+    return vphone_usb_export_start(s ? vphone_hv_g_usb : NULL, err_buf, err_cap);
+}
+
+void vphone_hv_session_usb_ip_stop(vphone_hv_session_t *s) {
+    if (s) vphone_usb_export_stop(vphone_hv_g_usb);
+}
+
+void vphone_hv_session_usb_ip_status(vphone_hv_session_t *s, bool *out_ready, bool *out_listening,
+                                     bool *out_attached, uint16_t *out_port) {
+    vphone_usb_export_status_t status;
+    vphone_usb_export_status(s ? vphone_hv_g_usb : NULL, &status);
+    *out_ready = status.ready;
+    *out_listening = status.listening;
+    *out_attached = status.attached;
+    *out_port = status.port;
+}
+
 int vphone_hv_session_set_net_link(vphone_hv_session_t *s, bool up) {
     return (s && vphone_hv_g_pci) ? vphone_pci_net_set_link(vphone_hv_g_pci, up) : -1;
 }
 
 bool vphone_hv_session_get_net_link(vphone_hv_session_t *s) {
     return (s && vphone_hv_g_pci) ? vphone_pci_net_get_link(vphone_hv_g_pci) : false;
+}
+
+int vphone_hv_session_set_net_fd(vphone_hv_session_t *s, int fd) {
+    return (s && vphone_hv_g_pci) ? vphone_pci_net_set_fd(vphone_hv_g_pci, fd) : -1;
 }
 
 void vphone_hv_session_set_battery(vphone_hv_session_t *s, double charge,
@@ -411,6 +456,17 @@ int vphone_hv_session_balloon_configure(vphone_hv_session_t *s, int64_t target_m
 
 int vphone_hv_session_get_gdb_port(vphone_hv_session_t *s) {
     return (s && vphone_hv_g_gdb) ? vphone_gdb_get_port(vphone_hv_g_gdb) : -1;
+}
+
+vphone_hv_debug_stub_t *vphone_hv_session_open_debug_stub(vphone_hv_session_t *s, int *out_port) {
+    if (!s || !out_port || !vphone_hv_session_is_paused(s)) return NULL;
+    vphone_gdb_t *stub = vphone_gdb_create(0, vphone_hv_vcpu_get_gdb_ops(), NULL);
+    if (stub) *out_port = vphone_gdb_get_port(stub);
+    return stub;
+}
+
+void vphone_hv_debug_stub_close(vphone_hv_debug_stub_t *stub) {
+    vphone_gdb_destroy(stub);
 }
 
 bool vphone_hv_session_get_ram_view(vphone_hv_session_t *s, uint64_t *out_dram_base,
@@ -460,6 +516,25 @@ CGImageRef vphone_hv_session_copy_cgimage(vphone_hv_session_t *s) {
     return img;
 }
 
+void vphone_hv_session_set_frame_callback(vphone_hv_session_t *s, vphone_hv_frame_cb cb, void *ctx) {
+    pthread_mutex_lock(&g_pg_lock);
+    vphone_pg_bridge_t *pg = (s && vphone_hv_g_pg) ? vphone_pg_retain(vphone_hv_g_pg) : NULL;
+    pthread_mutex_unlock(&g_pg_lock);
+    if (!pg) return;
+    vphone_pg_set_frame_callback(pg, cb, ctx);
+    vphone_pg_release(pg);
+}
+
+IOSurfaceRef vphone_hv_session_copy_iosurface(vphone_hv_session_t *s) {
+    pthread_mutex_lock(&g_pg_lock);
+    vphone_pg_bridge_t *pg = (s && vphone_hv_g_pg) ? vphone_pg_retain(vphone_hv_g_pg) : NULL;
+    pthread_mutex_unlock(&g_pg_lock);
+    if (!pg) return NULL;
+    IOSurfaceRef surf = vphone_pg_copy_iosurface(pg);
+    vphone_pg_release(pg);
+    return surf;
+}
+
 void vphone_hv_session_get_display_size(vphone_hv_session_t *s, uint32_t *out_w, uint32_t *out_h) {
     pthread_mutex_lock(&g_pg_lock);
     if (s && vphone_hv_g_pg) {
@@ -488,7 +563,24 @@ void vphone_hv_session_send_key(vphone_hv_session_t *s, uint16_t evdev_code, boo
     if (s && vphone_hv_g_pci) vphone_pci_input_key(vphone_hv_g_pci, evdev_code, down);
 }
 
-int vphone_hv_session_snapshot_save(vphone_hv_session_t *s, const char *snap_dir, bool overwrite, bool keep_paused_for_exit, char *err_buf, size_t err_cap) {
+void vphone_hv_session_send_button(vphone_hv_session_t *s, uint32_t pin, bool down) {
+    if (atomic_load_explicit(&vphone_hv_g_snap_input_blocked, memory_order_acquire)) return;
+    if (s && vphone_hv_g_pl061 && pin <= 7U) vphone_pl061_set_pin(vphone_hv_g_pl061, (uint8_t)pin, down);
+}
+
+int vphone_hv_session_snapshot_save_with_ram_cb(vphone_hv_session_t *s, const char *snap_dir, bool overwrite, bool keep_paused_for_exit, vphone_hv_snap_ram_cb ram_cb, void *ram_cb_ctx, char *err_buf, size_t err_cap) {
+    if (!s || !snap_dir || !ram_cb) {
+        vphone_hv_set_err(err_buf, err_cap, "invalid arguments: session, snap_dir, and ram_cb are required");
+        return -1;
+    }
+    return vphone_hv_snapshot_save_impl_with_ram_cb(snap_dir, overwrite, keep_paused_for_exit, true, ram_cb, ram_cb_ctx, err_buf, err_cap);
+}
+
+int vphone_hv_session_snapshot_save_ex(vphone_hv_session_t *s, const char *snap_dir, bool overwrite, bool keep_paused_for_exit, bool skip_ram_dump, char *err_buf, size_t err_cap) {
     if (!s || !snap_dir) return -1;
-    return vphone_hv_snapshot_save_impl(snap_dir, overwrite, keep_paused_for_exit, err_buf, err_cap);
+    return vphone_hv_snapshot_save_impl_ex(snap_dir, overwrite, keep_paused_for_exit, skip_ram_dump, err_buf, err_cap);
+}
+
+int vphone_hv_session_snapshot_save(vphone_hv_session_t *s, const char *snap_dir, bool overwrite, bool keep_paused_for_exit, char *err_buf, size_t err_cap) {
+    return vphone_hv_session_snapshot_save_ex(s, snap_dir, overwrite, keep_paused_for_exit, false, err_buf, err_cap);
 }

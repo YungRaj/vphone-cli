@@ -25,6 +25,7 @@ typedef struct { uint64_t physicalAddress, physicalLength; void *virtualAddress;
 @interface PGDeviceDescriptor (VPhonePGPrivate)
 @property (nonatomic, retain, nullable) PGMemoryMapDescriptor *memoryMapDescriptor;
 @property (nonatomic) BOOL usingIOSurfaceMapper;
+@property (nonatomic, copy, nullable) NSString *cachePath;
 @end
 @interface PGIOSurfaceHostDeviceDescriptor : NSObject
 @property (nonatomic) uint64_t mmioLength;
@@ -48,6 +49,8 @@ typedef struct { uint64_t physicalAddress, physicalLength; void *virtualAddress;
 - (void)reset;
 @end
 
+const void *const k_vphone_pg_display_queue_key = &k_vphone_pg_display_queue_key;
+
 @implementation VPhonePGBridgeObj
 
 - (instancetype)init {
@@ -55,11 +58,23 @@ typedef struct { uint64_t physicalAddress, physicalLength; void *virtualAddress;
         pthread_mutex_init(&_frameLock, NULL);
         pthread_mutex_init(&_irqLock, NULL);
         atomic_init(&_uiVisible, true);
+        atomic_init(&_presentQueued, false);
+        _presentQueue = dispatch_queue_create("com.vphone.pg.present",
+            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
     }
     return self;
 }
 
+- (void)releaseExportPoolLocked {
+    for (int i = 0; i < 3; i++) {
+        if (_exportSurfaces[i]) { CFRelease(_exportSurfaces[i]); _exportSurfaces[i] = NULL; }
+    }
+    _exportWidth = 0;
+    _exportHeight = 0;
+}
+
 - (void)dealloc {
+    [self releaseExportPoolLocked];
     pthread_mutex_destroy(&_frameLock);
     pthread_mutex_destroy(&_irqLock);
 }
@@ -96,34 +111,7 @@ typedef struct { uint64_t physicalAddress, physicalLength; void *virtualAddress;
         return false;
     }
 
-    CAMetalLayer *layer = _metalLayer;
-    if (layer) {
-        /* Live windowed GPU path: zero CPU readback via GPU blit -> CAMetalLayer drawable. */
-        if (atomic_load_explicit(&_uiVisible, memory_order_acquire)) {
-            id<CAMetalDrawable> drawable = [layer nextDrawable];
-            if (drawable && drawable.texture) {
-                uint32_t dw = (uint32_t)drawable.texture.width;
-                uint32_t dh = (uint32_t)drawable.texture.height;
-                uint32_t cw = w < dw ? w : dw;
-                uint32_t ch = h < dh ? h : dh;
-                if (cw > 0U && ch > 0U) {
-                    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-                    if (blit) {
-                        [blit copyFromTexture:_frameTex
-                                  sourceSlice:0
-                                  sourceLevel:0
-                                 sourceOrigin:MTLOriginMake(0, 0, 0)
-                                   sourceSize:MTLSizeMake(cw, ch, 1)
-                                    toTexture:drawable.texture
-                             destinationSlice:0
-                             destinationLevel:0
-                            destinationOrigin:MTLOriginMake(0, 0, 0)];
-                        [blit endEncoding];
-                        [cb presentDrawable:drawable];
-                    }
-                }
-            }
-        }
+    if (_metalLayer) {
         [cb commit];
         _lastCmdBuf = cb;
         return true;
@@ -136,42 +124,59 @@ typedef struct { uint64_t physicalAddress, physicalLength; void *virtualAddress;
     return cb.status == MTLCommandBufferStatusCompleted;
 }
 
+/* Shows the newest frame in the window. nextDrawable waits for the Mac's screen, and the guest's next frame waits
+ * for newFrameEventHandler, so a drawable is only ever taken on a queue of its own: on a 60 Hz screen the guest
+ * keeps its 120 frames a second, and the window shows the newest of them at each refresh. */
 - (void)presentExistingFrame {
-    @autoreleasepool {
-        pthread_mutex_lock(&_frameLock);
-        if (!atomic_load_explicit(&_destroyed, memory_order_acquire) &&
-            atomic_load_explicit(&_uiVisible, memory_order_acquire) &&
-            _metalLayer && _cmdQueue) {
-            if (!_frameTex || _frameDirty) {
-                if ([self renderCurrentFrameLocked]) _frameDirty = false;
-            } else if (_texWidth > 0U && _texHeight > 0U) {
-                id<CAMetalDrawable> drawable = [_metalLayer nextDrawable];
-                if (drawable && drawable.texture) {
-                    uint32_t dw = (uint32_t)drawable.texture.width;
-                    uint32_t dh = (uint32_t)drawable.texture.height;
-                    uint32_t cw = _texWidth < dw ? _texWidth : dw;
-                    uint32_t ch = _texHeight < dh ? _texHeight : dh;
-                    id<MTLCommandBuffer> cb = (cw > 0U && ch > 0U) ? [_cmdQueue commandBuffer] : nil;
-                    id<MTLBlitCommandEncoder> blit = cb ? [cb blitCommandEncoder] : nil;
-                    if (blit) {
-                        [blit copyFromTexture:_frameTex
-                                  sourceSlice:0
-                                  sourceLevel:0
-                                 sourceOrigin:MTLOriginMake(0, 0, 0)
-                                   sourceSize:MTLSizeMake(cw, ch, 1)
-                                    toTexture:drawable.texture
-                             destinationSlice:0
-                             destinationLevel:0
-                            destinationOrigin:MTLOriginMake(0, 0, 0)];
-                        [blit endEncoding];
-                        [cb presentDrawable:drawable];
-                        [cb commit];
-                    }
-                }
-            }
-        }
-        pthread_mutex_unlock(&_frameLock);
+    if (atomic_exchange_explicit(&_presentQueued, true, memory_order_acq_rel)) return;
+    __weak VPhonePGBridgeObj *weakSelf = self;
+    dispatch_async(_presentQueue, ^{ @autoreleasepool { [weakSelf presentNewestFrame]; } });
+}
+
+- (CAMetalLayer *)visibleLayer {
+    if (atomic_load_explicit(&_destroyed, memory_order_acquire) || !atomic_load_explicit(&_uiVisible, memory_order_acquire)) return nil;
+    pthread_mutex_lock(&_frameLock);
+    CAMetalLayer *layer = _metalLayer;
+    pthread_mutex_unlock(&_frameLock);
+    return layer;
+}
+
+- (void)presentNewestFrame {
+    CAMetalLayer *layer = [self visibleLayer];
+    id<CAMetalDrawable> drawable = [layer nextDrawable];
+    /* From here on a new frame asks for another round, so none is missed. */
+    (void)atomic_exchange_explicit(&_presentQueued, false, memory_order_seq_cst);
+    /* A window that appeared or changed its layer until now could not ask, and a guest whose picture stands
+     * still sends no further frame. */
+    CAMetalLayer *now = [self visibleLayer];
+    if (now != layer) {
+        if (now) [self presentExistingFrame];
+        return;
     }
+    id<MTLTexture> target = drawable.texture;
+    if (!target) return;
+    pthread_mutex_lock(&_frameLock);
+    if (!atomic_load_explicit(&_destroyed, memory_order_acquire) && _cmdQueue && _metalLayer == layer) {
+        if ((!_frameTex || _frameDirty) && [self renderCurrentFrameLocked]) _frameDirty = false;
+        NSUInteger cw = MIN((NSUInteger)_texWidth, target.width), ch = MIN((NSUInteger)_texHeight, target.height);
+        id<MTLCommandBuffer> cb = (_frameTex && cw > 0U && ch > 0U) ? [_cmdQueue commandBuffer] : nil;
+        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        if (blit) {
+            [blit copyFromTexture:_frameTex
+                      sourceSlice:0
+                      sourceLevel:0
+                     sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(cw, ch, 1)
+                        toTexture:target
+                 destinationSlice:0
+                 destinationLevel:0
+                destinationOrigin:MTLOriginMake(0, 0, 0)];
+            [blit endEncoding];
+            [cb presentDrawable:drawable];
+            [cb commit];
+        }
+    }
+    pthread_mutex_unlock(&_frameLock);
 }
 
 @end
@@ -181,9 +186,32 @@ static inline VPhonePGBridgeObj *pg_live(__weak VPhonePGBridgeObj *w) {
     return (s && !atomic_load_explicit(&s->_destroyed, memory_order_acquire)) ? s : nil;
 }
 
+/* Has the framework run the graphics of each guest process in a service process of its own, as
+ * macOS 27 always does. macOS 26 has the same service, but uses it only if asked to. In our process
+ * instead, the framework leaves pages that the guest took back mapped and writable for the GPU,
+ * which then overwrites what the guest keeps there next (Research/Host/graphics_released_memory.md). */
+bool vphone_pg_use_task_service(PGDeviceDescriptor *descriptor, NSString *framework) {
+    static NSString *const service = @"XPCServices/com.apple.gpusw.ParavirtualizedGraphicsGPUTask.xpc";
+    bool found = [NSFileManager.defaultManager fileExistsAtPath:[framework stringByAppendingPathComponent:service]];
+    if ([descriptor respondsToSelector:NSSelectorFromString(@"setEnableProcessIsolation:")])
+        [descriptor setValue:@(found) forKey:@"enableProcessIsolation"];
+    if (!found)
+        fprintf(stderr, "[PG] WARNING: macOS %s has no graphics service, so guest graphics run in this process; "
+                "the guest can crash at random\n", NSProcessInfo.processInfo.operatingSystemVersionString.UTF8String);
+    return found;
+}
+
+bool vphone_pg_set_cache_path(PGDeviceDescriptor *descriptor, const char *cache_path) {
+    if (!descriptor || !cache_path || !cache_path[0]) return false;
+    NSString *path = [NSString stringWithUTF8String:cache_path];
+    if (!path.length || ![descriptor respondsToSelector:@selector(setCachePath:)]) return false;
+    descriptor.cachePath = path;
+    return true;
+}
+
 #if defined(__aarch64__)
-/* When PGDevice runs in-process (enableProcessIsolation = NO) with PGMemoryMapDescriptor,
- * _PGDevice creates PGLocalTask instances. On macOS 26.x, PGLocalTask implements
+/* The guest kernel's graphics, and all of them without the service, run in-process: with
+ * PGMemoryMapDescriptor, _PGDevice creates PGLocalTask instances. On macOS 26.x, PGLocalTask implements
  * cursorFromVirtualOffsetInternal:length:needWritable: but inherits PGBaseTask's stub
  * writableCursorFromVirtualOffset:length: (which calls abort()). Forward the missing
  * override while preserving x8 (C++ std::shared_ptr indirect return) and setting w4 = 1. */
@@ -224,7 +252,7 @@ static void vphone_pg_patch_inprocess_compat(id<PGDevice> pgDev) {
     });
 #endif
     /* _PGDevice initWithDescriptor: enables _supportsLarge{User,Kernel}Tasks whenever
-     * memoryMapDescriptor is set, even with enableProcessIsolation = NO where PGLocalTask
+     * memoryMapDescriptor is set, also for the tasks in this process, where PGLocalTask
      * enforces a 32 GiB task limit and throws "Task size too large" for >32 GiB requests. */
     Class pgCls = object_getClass(pgDev);
     const char *boolIvars[2] = { "_supportsLargeUserTasks", "_supportsLargeKernelTasks" };
@@ -239,7 +267,8 @@ static void vphone_pg_patch_inprocess_compat(id<PGDevice> pgDev) {
 
 static vphone_pg_bridge_t *vphone_pg_create_internal(
     uint8_t *ram, uint64_t dram_base, uint64_t dram_size,
-    uint32_t width, uint32_t height, uint32_t ppi, uint32_t scale,
+    uint32_t width, uint32_t height, uint32_t ppi, uint32_t scale, uint32_t refresh_hz,
+    const char *shader_cache_path,
     vphone_spi_fn spi_cb, void *spi_ctx,
     const char *pg_restore_path, const char *iosfc_restore_path) {
     if (!ram || dram_size < VPHONE_PAGE_SZ) return NULL;
@@ -261,6 +290,8 @@ static vphone_pg_bridge_t *vphone_pg_create_internal(
         obj->_mtlDevice = mtl; obj->_cmdQueue = cq; obj->_width = width; obj->_height = height;
         obj->_spiCb = spi_cb; obj->_spiCtx = spi_ctx;
         obj->_displayQueue = dispatch_queue_create("com.vphone.pg.display", DISPATCH_QUEUE_SERIAL);
+        dispatch_queue_set_specific(obj->_displayQueue, k_vphone_pg_display_queue_key,
+                                    (void *)k_vphone_pg_display_queue_key, NULL);
         __weak VPhonePGBridgeObj *weakObj = obj;
 
         Class ioDescCls = NSClassFromString(@"PGIOSurfaceHostDeviceDescriptor");
@@ -293,8 +324,8 @@ static vphone_pg_bridge_t *vphone_pg_create_internal(
 
         PGDeviceDescriptor *devDesc = [[PGDeviceDescriptor alloc] init];
         devDesc.device = mtl; devDesc.mmioLength = VPHONE_PG_MMIO_SIZE; devDesc.displayPortCount = 1;
-        if ([devDesc respondsToSelector:NSSelectorFromString(@"setEnableProcessIsolation:")])
-            [devDesc setValue:@NO forKey:@"enableProcessIsolation"];
+        vphone_pg_use_task_service(devDesc, [NSBundle bundleForClass:PGDeviceDescriptor.class].bundlePath);
+        vphone_pg_set_cache_path(devDesc, shader_cache_path);
         if ([devDesc respondsToSelector:@selector(setMemoryMapDescriptor:)]) devDesc.memoryMapDescriptor = mmapDesc;
         if ([devDesc respondsToSelector:@selector(setUsingIOSurfaceMapper:)])
             devDesc.usingIOSurfaceMapper = (obj->_iosfcDevice != nil);
@@ -362,20 +393,31 @@ static vphone_pg_bridge_t *vphone_pg_create_internal(
             @autoreleasepool {
                 VPhonePGBridgeObj *s = pg_live(weakObj);
                 if (!s) return;
+                bool show = false;
+                vphone_pg_frame_cb_t cb = NULL;
+                void *cb_ctx = NULL;
+                uint32_t fw = 0U, fh = 0U;
                 pthread_mutex_lock(&s->_frameLock);
                 if (s->_metalLayer && atomic_load_explicit(&s->_uiVisible, memory_order_acquire)) {
-                    if ([s renderCurrentFrameLocked]) s->_frameDirty = false;
-                    else s->_frameDirty = true;
+                    s->_frameDirty = ![s renderCurrentFrameLocked];
+                    show = !s->_frameDirty;
                 } else {
                     /* Headless or hidden window: defer GPU encode until screenshot or UI show. */
                     s->_frameDirty = true;
                 }
+                cb = s->_frameCb;
+                cb_ctx = s->_frameCbCtx;
+                fw = s->_width ? s->_width : 1488U;
+                fh = s->_height ? s->_height : 2266U;
                 pthread_mutex_unlock(&s->_frameLock);
-                if (atomic_fetch_add_explicit(&s->_frameCount, 1ULL, memory_order_relaxed) == 0ULL) {
+                if (show) [s presentExistingFrame];
+                uint64_t prev_fc = atomic_fetch_add_explicit(&s->_frameCount, 1ULL, memory_order_relaxed);
+                if (prev_fc == 0ULL) {
                     uint64_t zero = 0ULL;
                     atomic_compare_exchange_strong_explicit(&s->_firstFrameTicks, &zero, mach_absolute_time(),
                                                             memory_order_release, memory_order_relaxed);
                 }
+                if (cb) cb(prev_fc + 1ULL, fw, fh, cb_ctx);
             }
         };
 
@@ -390,7 +432,7 @@ static vphone_pg_bridge_t *vphone_pg_create_internal(
         if (!disp) { [pgDev stop]; return NULL; }
         PGDisplayMode *mode = [[PGDisplayMode alloc]
             initWithSizeInPixels:(PGDisplayCoord_t){(uint16_t)width, (uint16_t)height}
-                 refreshRateInHz:60.0];
+                 refreshRateInHz:(double)refresh_hz]; /* The guest draws at this rate. */
         if (mode) disp.modeList = @[mode];
         obj->_pgDisplay = disp;
         if (need_did_resume && [(id)obj->_pgDevice respondsToSelector:@selector(didResume)]) {
@@ -402,7 +444,7 @@ static vphone_pg_bridge_t *vphone_pg_create_internal(
 
 vphone_pg_bridge_t *vphone_pg_create(uint8_t *ram, uint64_t dram_base, uint64_t dram_size,
                                      uint32_t width, uint32_t height, vphone_spi_fn spi_cb, void *spi_ctx) {
-    return vphone_pg_create_ex(ram, dram_base, dram_size, width, height, 326U, 2U, spi_cb, spi_ctx);
+    return vphone_pg_create_ex(ram, dram_base, dram_size, width, height, 326U, 2U, 60U, NULL, spi_cb, spi_ctx);
 }
 
 void vphone_pg_destroy(vphone_pg_bridge_t *pg) {
@@ -416,8 +458,11 @@ void vphone_pg_destroy(vphone_pg_bridge_t *pg) {
         obj->_pgDisplay = nil;
         obj->_frameTex = nil;
         obj->_lastCmdBuf = nil;
+        [obj releaseExportPoolLocked];
         obj->_metalLayer = nil;
         obj->_modeChangeBlock = nil;
+        obj->_frameCb = NULL;
+        obj->_frameCbCtx = NULL;
         obj->_frameDirty = false;
         pthread_mutex_unlock(&obj->_frameLock);
         if (dispRef) CFRelease(dispRef);
@@ -428,6 +473,10 @@ void vphone_pg_destroy(vphone_pg_bridge_t *pg) {
             obj->_pgDevice = nil;
         }
         if (obj->_displayQueue) dispatch_sync(obj->_displayQueue, ^{});
+        /* Deallocating the IOSurface device does not release the host surfaces the guest still has
+         * mapped, and each is made of guest RAM ranges: one left behind keeps all of that RAM alive
+         * after an in-process restart. reset releases them. */
+        if ([obj->_iosfcDevice respondsToSelector:@selector(reset)]) [obj->_iosfcDevice reset];
         obj->_iosfcDevice = nil; obj->_cmdQueue = nil; obj->_mtlDevice = nil;
     }
 }
@@ -507,18 +556,22 @@ void *vphone_pg_get_iosurface_host_device(const vphone_pg_bridge_t *pg) {
 }
 
 vphone_pg_bridge_t *vphone_pg_create_ex(uint8_t *ram, uint64_t dram_base, uint64_t dram_size,
-                                        uint32_t width, uint32_t height, uint32_t ppi, uint32_t scale,
+                                        uint32_t width, uint32_t height, uint32_t ppi, uint32_t scale, uint32_t refresh_hz,
+                                        const char *shader_cache_path,
                                         vphone_spi_fn spi_cb, void *spi_ctx) {
-    return vphone_pg_create_internal(ram, dram_base, dram_size, width, height, ppi, scale, spi_cb, spi_ctx, NULL, NULL);
+    return vphone_pg_create_internal(ram, dram_base, dram_size, width, height, ppi, scale, refresh_hz,
+                                     shader_cache_path, spi_cb, spi_ctx, NULL, NULL);
 }
 
 vphone_pg_bridge_t *vphone_pg_create_restore(
     uint8_t *ram, uint64_t dram_base, uint64_t dram_size,
-    uint32_t width, uint32_t height, uint32_t ppi, uint32_t scale,
+    uint32_t width, uint32_t height, uint32_t ppi, uint32_t scale, uint32_t refresh_hz,
+    const char *shader_cache_path,
     vphone_spi_fn spi_cb, void *spi_ctx,
     const char *pg_path, const char *iosfc_path) {
     return vphone_pg_create_internal(
-        ram, dram_base, dram_size, width, height, ppi, scale, spi_cb, spi_ctx, pg_path, iosfc_path
+        ram, dram_base, dram_size, width, height, ppi, scale, refresh_hz,
+        shader_cache_path, spi_cb, spi_ctx, pg_path, iosfc_path
     );
 }
 

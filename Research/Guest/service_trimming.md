@@ -102,6 +102,16 @@ per 10 seconds, the VM 17% or less, and generativeexperiencesd stayed quiet
 ([#791](https://github.com/Lakr233/vphone-cli/issues/791)). It is now in
 `neverDisable`, on 26 as well as 27.
 
+A guest trimmed with an older list kept the label off until the profile was
+applied again, and so kept spinning. Since 2026-12-24 vphoned looks for recorded
+labels that are in `neverDisable` now when it starts, enables them, takes them
+out of the record and loads their jobs. The spin ends at once, without a restart
+of the guest: on an iPhone Duo made with list version 3 launchd went from 25% to
+1.3% of a core. A label that only the owner turned off is not in the record and
+stays off. The record does not follow `services.enable` and `services.disable`: a
+label that the profile turned off and the owner turned on and off again is still
+in it, and is turned on once.
+
 **modelmanagerd stays trimmed by default.** Photos uses the
 `com.apple.modelmanager` XPC service to resolve its Spatial Scene assets.
 With the job disabled, bootstrap lookup failed with ModelManager error 1008
@@ -360,10 +370,12 @@ beside each file and puts it back when the patch is turned off. Nothing else
 in the files changes, and the key has no effect on a job that is not disabled.
 
 Two things did not work from inside the guest. The system volume is read-only
-there, so vphoned cannot edit the file. And `services.remove` unloads the
-three of the five that live in the user domain but is refused for
+there, so vphoned cannot edit the file. And `services.remove` unloaded the
+three of the five that live in the user domain but was refused for
 `com.apple.analyticsd` and `com.apple.OTATaskingAgent`, which are in the
-system domain ("remove failed: launchd status 3 (No such process)").
+system domain ("remove failed: launchd status 3 (No such process)"). Since
+icli 1.2.0 `services.remove` goes on to the system domain; it has not been
+tried on these two.
 
 Validated on 2026-10-13 with the patch, on iPad16,1 27.0.1 (24A446):
 

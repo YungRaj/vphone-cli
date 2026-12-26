@@ -555,9 +555,32 @@ public extension DyldSharedCacheUndoLog {
     /// instruction, one 4-byte record per entry point. It now writes a 16-byte
     /// conditional dispatcher per entry point, so a 4-byte record is the
     /// unconditional version, which leaves DeviceHub's capture display black.
+    ///
+    /// The swap-end patches first moved the input pointer of an iOS 27.3 swap,
+    /// a 4-byte record holding the `add` that forms it, and left most fields
+    /// misplaced. They now convert the structure and record that `add` together
+    /// with the two instructions after it. A record of the size move alone is
+    /// the resize for older releases, which has not changed.
+    ///
+    /// The text recognition patch first removed the Neural Engine existence test
+    /// inside the modern engine predicate, a record holding that `tbz`. The
+    /// answer still depended on a device tree property no guest has.
     static let outdatedImplementations: [String: @Sendable (Record) -> Bool] = [
         "dyld-boot-iomfb_force_kern": { $0.original.count == 4 },
+        "dyld-boot-iomfb_swapend": isSwapInputPointer,
+        FirmwareGuestDisplayPatchSet.homeViewSwapEnd: isSwapInputPointer,
+        FirmwareGuestSystemPatchSet.textRecognitionANE: { record in
+            record.original.count == 4
+                && ARM64Disassembler().disassembleOne(record.original, at: record.vma)?.mnemonic == "tbz"
+        },
     ]
+
+    @Sendable private static func isSwapInputPointer(_ record: Record) -> Bool {
+        guard record.original.count == 4,
+              let instruction = ARM64Disassembler().disassembleOne(record.original, at: record.vma)
+        else { return false }
+        return DyldSharedCacheIOMFBSwapEndPatcher.inputOffset(of: instruction) != nil
+    }
 
     /// Whether any record of `patchID` was written by an earlier
     /// implementation. False for a patch with no records, which cannot be
